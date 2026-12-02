@@ -26,7 +26,14 @@
 # for its new one. SurfaceFlinger and the two display services allocate next
 # to nothing after boot, so their floors came to a few megabytes at most.
 # Their switches are gone, and their groups are taken down by this version.
-# Each group gets a floor the kernel does not reclaim below. The rules are
+#
+# System UI and the home app are kept whole: the kernel reclaims nothing from
+# their groups and swaps nothing of theirs out. A floor worked out by the rules
+# below followed the home app down while it was in the background: on the
+# phone it came to 28 MB for a home app holding 228 MB, and the first swipe up
+# from an app waited for what had gone.
+#
+# system_server gets a floor the kernel does not reclaim below. The rules are
 # those of Android's SystemMemoryBudgetManager as its documentation gives them
 # (source.android.com, "System memory budgets"; its source is not public yet):
 #   - a floor is nine tenths of what the process holds, without the file cache
@@ -62,6 +69,7 @@ BACK=${BACK-"/dev/cpuset /dev/cpuctl /dev/blkio"}
 REVIVE=${REVIVE:-1}
 NAP=${NAP:-0.1}
 KEEP="ui home server"
+WHOLE=${WHOLE-"ui home"}    # kept whole; the others get a floor
 RETIRED="sf composer alloc" # switches of versions before this one
 SETTLE=${SETTLE:-"1 4 16 64"} # seconds after the start at which the floors are worked out
 REFRESH=${REFRESH:-1800}      # and seconds between two looks after that
@@ -592,6 +600,34 @@ grp() {
     G=$CG/dejank-$1
 }
 
+# whole <key>: its group is kept whole
+whole() {
+    case " $WHOLE " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# Says what the group of key $1 may lose. Kept whole, nothing: none of it is
+# reclaimed and none of it is swapped. With a floor, swap is left as the system
+# has it, and the floor comes when the floors are worked out.
+grp_rule() {
+    grp "$1"
+    [ -f "$G/memory.min" ] || return 0
+    if whole "$1"; then
+        echo max >"$G/memory.min" 2>/dev/null
+        echo 0 >"$G/memory.swap.max" 2>/dev/null
+        echo max >"$RUN/raw.$1"
+        return 0
+    fi
+    echo max >"$G/memory.swap.max" 2>/dev/null
+    first "$RUN/raw.$1"
+    if [ "$VAL" = max ]; then
+        # it was kept whole by a version before this one
+        rm -f "$RUN/raw.$1"
+        echo 0 >"$G/memory.min" 2>/dev/null
+    fi
+    return 0
+}
+
 # has_proc <group>: a process is in it. The kernel takes a process that ended
 # off the list, so a group that still has one needs no look at the process list.
 has_proc() {
@@ -686,7 +722,6 @@ grp_setup() {
     fi
     [ -d "$1" ] || mkdir "$1" 2>/dev/null
     [ -f "$1/memory.min" ] || return 1
-    echo max >"$1/memory.swap.max" 2>/dev/null
     return 0
 }
 
@@ -827,6 +862,7 @@ unmapped() {
 # for weeks, took the room under the cap from the others, and came to shield
 # the very file cache the rule leaves out.
 floor() {
+    whole "$1" && return 0
     grp "$1"
     first "$G/memory.current"
     kib "$VAL" || return 1
@@ -853,6 +889,7 @@ floors_write() {
     fi
     for a in $KEEP; do
         first "$RUN/raw.$a"
+        # a group kept whole has no floor to write and takes no part in the cap
         is_num "$VAL" || continue
         [ "$w_pct" = 100 ] || VAL=$((VAL / 100 * w_pct))
         grp "$a"
@@ -998,6 +1035,7 @@ keep_on() {
     [ "$OFFICIAL" = 1 ] && return 1
     grp "$1"
     grp_setup "$G" || return 1
+    grp_rule "$1"
     [ "$1" = home ] && home_app ask
     place "$1"
     k_in=0
@@ -1104,6 +1142,7 @@ watch() {
             wanted "$d" || continue
             grp "$d"
             grp_setup "$G" || continue
+            grp_rule "$d"
             : >"$RUN/watch.$d"
             place "$d"
         done
@@ -1119,9 +1158,8 @@ watch() {
     home_app
     for d in $KEEP; do
         [ -f "$RUN/watch.$d" ] || continue
-        grp "$d"
-        # a version before this one had switched swap off for its groups
-        [ -f "$G/memory.swap.max" ] && echo max >"$G/memory.swap.max" 2>/dev/null
+        # an update hands its groups over as the version before had them
+        grp_rule "$d"
     done
     w_left=${WATCH_ROUNDS:-900}
     w_slow=0
