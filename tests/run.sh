@@ -11,8 +11,8 @@ export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
 export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 FREE= BACK= REVIVE=0 T
 export SC_FILES=$T/vendor/libllvm-qgl.so
 # The floors are tried on System UI and the home app, where two of them meet
-# the cap. On the phone these two are kept whole; that has its own cases.
-export WHOLE=
+# the cap. On the phone these two keep their heap; that has its own cases.
+export HEAP=
 LIB=$SC_FILES
 KO=$T/mod/kmod/kgsl_nowait-android16-6.12.ko
 KVKO=$T/mod/kmod/kvmalloc_nowait-android16-6.12.ko
@@ -803,47 +803,54 @@ expect "nothing to keep" "$(ctl set server 1)" "error=failed"
 [ ! -d "$CG/dejank-server" ] && ok || bad "a group was left behind for a process that is not there"
 expect "the controller is not left on" "$(cat "$CG/cgroup.subtree_control")" "-memory"
 
-# kept whole, as on the phone: nothing of System UI and the home app is
-# reclaimed or swapped; system_server has a floor
-export WHOLE="ui home"
+# as on the phone: System UI and the home app keep their heap and have no
+# floor; system_server has a floor
+export HEAP="ui home"
 phone
 native system_server 50
 app com.android.systemui 100 5000
 app com.example.home 200 6000
-expect "whole: System UI on" "$(ctl set ui 1)" "ok=1"
-expect "whole: nothing of it is reclaimed, from the start" "$(cat "$CG/dejank-ui/memory.min")" "max"
-expect "whole: and nothing of it is swapped" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
-has "whole: the status says so" "$(ctl status)" "ui_min_kb=max"
-expect "whole: system_server on" "$(ctl set server 1)" "ok=1"
-expect "whole: its swap is left as the system has it" "$(cat "$CG/dejank-server/memory.swap.max")" "max"
-expect "whole: it has no floor before the floors are worked out" "$(cat "$CG/dejank-server/memory.min")" "0"
-expect "whole: the home app on" "$(ctl set home 1)" "ok=1"
-expect "whole: the home app is kept whole" "$(cat "$CG/dejank-home/memory.min")" "max"
-expect "whole: and not swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
-# what is kept whole takes no part in the floors or their cap, however much it holds
+expect "heap: System UI on" "$(ctl set ui 1)" "ok=1"
+expect "heap: none of it is swapped, from the start" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
+expect "heap: it has no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"
+expect "heap: system_server on" "$(ctl set server 1)" "ok=1"
+expect "heap: its swap is left as the system has it" "$(cat "$CG/dejank-server/memory.swap.max")" "max"
+expect "heap: the home app on" "$(ctl set home 1)" "ok=1"
+expect "heap: the home app is not swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
+expect "heap: and has no floor" "$(cat "$CG/dejank-home/memory.min")" "0"
+# what keeps its heap takes no part in the floors or their cap, however much it holds
 echo 2000000000 >"$CG/dejank-ui/memory.current"
+printf '%s\n' "anon 400000000" "file 1600000000" "file_mapped 200000000" >"$CG/dejank-ui/memory.stat"
 echo 800000000 >"$CG/dejank-server/memory.current"
 printf '%s\n' "anon 400000000" "file 390000000" "kernel 10000000" "shmem 8000000" "file_mapped 282000000" >"$CG/dejank-server/memory.stat"
 echo "1001.20 900.00" >"$PROC/uptime"
 ctl watch keep
-expect "whole: system_server gets its floor in full" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-expect "whole: System UI stays whole" "$(cat "$CG/dejank-ui/memory.min")" "max"
-expect "whole: the home app stays whole" "$(cat "$CG/dejank-home/memory.min")" "max"
+expect "heap: system_server gets its floor in full" "$(cat "$CG/dejank-server/memory.min")" "615150K"
+expect "heap: System UI gets none when the floors are worked out" "$(cat "$CG/dejank-ui/memory.min")" "0"
+expect "heap: nor does the home app" "$(cat "$CG/dejank-home/memory.min")" "0"
 S=$(ctl status)
-has "whole: the floor is shown" "$S" "server_min_kb=615150"
-has "whole: what System UI holds is shown" "$S" "ui_kb=1953125"
-# an update: the version before had given both a floor and left their swap alone
-echo 500000K >"$CG/dejank-ui/memory.min"
-echo max >"$CG/dejank-ui/memory.swap.max"
-echo 500000 >"$RUN/raw.ui"
+has "heap: the floor is shown" "$S" "server_min_kb=615150"
+has "heap: what System UI holds is shown" "$S" "ui_kb=1953125"
+has "heap: and its heap as what is kept" "$S" "ui_min_kb=390625"
+# an update from the build that kept both entire
+echo max >"$CG/dejank-ui/memory.min"
+echo max >"$RUN/raw.ui"
 ctl watch keep
-expect "update: System UI is kept whole by the new watcher" "$(cat "$CG/dejank-ui/memory.min")" "max"
-expect "update: and no longer swapped" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
+expect "update: what was kept entire has no floor now" "$(cat "$CG/dejank-ui/memory.min")" "0"
+expect "update: and is still not swapped" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
+[ ! -e "$RUN/raw.ui" ] && ok || bad "update: the mark of the old rule is left"
+# an update from a build that gave both a floor and left their swap alone
+echo 500000K >"$CG/dejank-home/memory.min"
+echo max >"$CG/dejank-home/memory.swap.max"
+echo 500000 >"$RUN/raw.home"
+ctl watch keep
+expect "update: the floor of the home app is gone" "$(cat "$CG/dejank-home/memory.min")" "0"
+expect "update: and its heap is no longer swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
 expect "update: system_server keeps its floor" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-expect "whole: System UI off" "$(ctl set ui 0)" "ok=1"
-[ ! -d "$CG/dejank-ui" ] && ok || bad "whole: the group is not removed"
-expect "whole: system_server keeps its floor then" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-export WHOLE=
+expect "heap: System UI off" "$(ctl set ui 0)" "ok=1"
+[ ! -d "$CG/dejank-ui" ] && ok || bad "heap: the group is not removed"
+expect "heap: system_server keeps its floor then" "$(cat "$CG/dejank-server/memory.min")" "615150K"
+export HEAP=
 
 # switches of versions before this one: SurfaceFlinger and the two display
 # services were moved as they were and brought next to nothing with them
@@ -1007,7 +1014,7 @@ expect "unknown switch" "$(ctl set blur 1)" "error=name"
 expect "unknown value" "$(ctl set gpu 2)" "error=value"
 
 # ---------------------------------------------------------- the whole start
-export WHOLE="ui home"
+export HEAP="ui home"
 phone
 app com.android.systemui 100 5000
 app com.example.home 200 6000
@@ -1022,7 +1029,7 @@ has "service: gpu" "$S" "gpu_state=on"
 has "service: reserve" "$S" "reserve_state=on"
 has "service: System UI" "$S" "ui_state=on"
 has "service: the home app" "$S" "home_state=on"
-expect "service: System UI is kept whole" "$(cat "$CG/dejank-ui/memory.min")" "max"
+expect "service: System UI has no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"
 expect "service: the home app is not swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
 [ ! -e "$DATA/starting" ] && ok || bad "service: the start settled"
 

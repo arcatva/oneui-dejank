@@ -27,11 +27,16 @@
 # to nothing after boot, so their floors came to a few megabytes at most.
 # Their switches are gone, and their groups are taken down by this version.
 #
-# System UI and the home app are kept whole: the kernel reclaims nothing from
-# their groups and swaps nothing of theirs out. A floor worked out by the rules
-# below followed the home app down while it was in the background: on the
-# phone it came to 28 MB for a home app holding 228 MB, and the first swipe up
-# from an app waited for what had gone.
+# System UI and the home app keep their heap: none of their anonymous memory is
+# swapped out. They have no floor, and their file pages are the system's to
+# reclaim as it does anywhere. Two other rules were on the phone before this:
+#   - a floor by the rules below followed the home app down while it was in
+#     the background, to 28 MB for a home app holding 228 MB, and the first
+#     swipe up from an app waited for what had gone
+#   - keeping both entire, with nothing reclaimed and nothing swapped, stopped
+#     that and held on to their file cache too: 388 MB of it in 19 hours and
+#     growing. With memory short, what could no longer be taken from them was
+#     taken from the rest, SurfaceFlinger's code included
 #
 # system_server gets a floor the kernel does not reclaim below. The rules are
 # those of Android's SystemMemoryBudgetManager as its documentation gives them
@@ -69,7 +74,7 @@ BACK=${BACK-"/dev/cpuset /dev/cpuctl /dev/blkio"}
 REVIVE=${REVIVE:-1}
 NAP=${NAP:-0.1}
 KEEP="ui home server"
-WHOLE=${WHOLE-"ui home"}    # kept whole; the others get a floor
+HEAP=${HEAP-"ui home"}      # keep their heap; the others get a floor
 RETIRED="sf composer alloc" # switches of versions before this one
 SETTLE=${SETTLE:-"1 4 16 64"} # seconds after the start at which the floors are worked out
 REFRESH=${REFRESH:-1800}      # and seconds between two looks after that
@@ -600,31 +605,26 @@ grp() {
     G=$CG/dejank-$1
 }
 
-# whole <key>: its group is kept whole
-whole() {
-    case " $WHOLE " in *" $1 "*) return 0 ;; esac
+# heap <key>: its group keeps its heap
+heap() {
+    case " $HEAP " in *" $1 "*) return 0 ;; esac
     return 1
 }
 
-# Says what the group of key $1 may lose. Kept whole, nothing: none of it is
-# reclaimed and none of it is swapped. With a floor, swap is left as the system
-# has it, and the floor comes when the floors are worked out.
+# Says what the group of key $1 may lose. Keeping its heap, it has no floor and
+# none of its anonymous memory is swapped. With a floor, swap is left as the
+# system has it, and the floor comes when the floors are worked out.
 grp_rule() {
     grp "$1"
     [ -f "$G/memory.min" ] || return 0
-    if whole "$1"; then
-        echo max >"$G/memory.min" 2>/dev/null
+    if heap "$1"; then
+        # an update hands the group over with the floor of the version before
+        rm -f "$RUN/raw.$1"
+        echo 0 >"$G/memory.min" 2>/dev/null
         echo 0 >"$G/memory.swap.max" 2>/dev/null
-        echo max >"$RUN/raw.$1"
         return 0
     fi
     echo max >"$G/memory.swap.max" 2>/dev/null
-    first "$RUN/raw.$1"
-    if [ "$VAL" = max ]; then
-        # it was kept whole by a version before this one
-        rm -f "$RUN/raw.$1"
-        echo 0 >"$G/memory.min" 2>/dev/null
-    fi
     return 0
 }
 
@@ -862,7 +862,7 @@ unmapped() {
 # for weeks, took the room under the cap from the others, and came to shield
 # the very file cache the rule leaves out.
 floor() {
-    whole "$1" && return 0
+    heap "$1" && return 0
     grp "$1"
     first "$G/memory.current"
     kib "$VAL" || return 1
@@ -889,7 +889,7 @@ floors_write() {
     fi
     for a in $KEEP; do
         first "$RUN/raw.$a"
-        # a group kept whole has no floor to write and takes no part in the cap
+        # a group that keeps its heap has no floor and takes no part in the cap
         is_num "$VAL" || continue
         [ "$w_pct" = 100 ] || VAL=$((VAL / 100 * w_pct))
         grp "$a"
@@ -1071,7 +1071,7 @@ keep_drop_all() {
 
 # keep_state <key>. KS: on, wait (the group is there, its process is not in it
 # yet), off, na (cannot be used here, see KEEP_WHY) or none (this phone has no
-# such process). KKB: what the group holds; KMIN: its floor.
+# such process). KKB: what the group holds; KMIN: its floor, or its heap where it keeps that.
 keep_state() {
     KS=off
     KKB=
@@ -1100,6 +1100,13 @@ keep_state() {
     if [ "$k_in" = 1 ]; then KS=on; else KS=wait; fi
     first "$G/memory.current"
     kib "$VAL" && KKB=$KIB
+    if heap "$1"; then
+        # what it keeps is its heap
+        while read -r k v; do
+            [ "$k" = anon ] && kib "$v" && KMIN=$KIB
+        done 2>/dev/null <"$G/memory.stat"
+        return 0
+    fi
     first "$G/memory.min"
     v=$VAL
     case $v in
