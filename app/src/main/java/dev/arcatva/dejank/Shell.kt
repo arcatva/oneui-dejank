@@ -74,6 +74,9 @@ object Ctl {
 
     suspend fun resume(): Boolean = command("resume")
 
+    /** Starts Android again without a reboot; the script answers before it does. */
+    suspend fun soft(): Boolean = command("soft")
+
     /** What to attach to a bug report: device, kernel, state and the module's log. No serial numbers. */
     suspend fun report(): String {
         val result = RootShell.run(

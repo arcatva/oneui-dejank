@@ -1,12 +1,15 @@
 #!/system/bin/sh
-# One UI Dejank: memory fixes, each with its own switch.
+# One UI Dejank: fixes for animation stutter, each with its own switch.
 #
 #   sh dejank.sh status
 #   sh dejank.sh set <name> <0|1>
 #   sh dejank.sh apply        everything that is switched on, now
 #   sh dejank.sh resume       after a start that did not finish
+#   sh dejank.sh soft         starts Android again, on the running kernel
 #   sh dejank.sh log [lines]
 #
+# fifo     Android's own switch, sys.use_fifo_ui: the threads that draw the
+#          app in front are real-time threads; off unless switched on
 # gpu      loads kgsl_nowait.ko: the Adreno driver takes a smaller block of
 #          memory at once instead of waiting for a large one
 # kvmalloc loads kvmalloc_nowait.ko: a kernel request that can do without
@@ -57,6 +60,7 @@
 # be turned on.
 #
 # Nothing is written to /system or /vendor; a reboot undoes all of it.
+# post-fs-data.sh sets the one thing Android reads only as it starts.
 
 MODDIR=${0%/*}
 DATA=${DATA:-/data/adb/oneui-dejank} # settings and log
@@ -96,6 +100,9 @@ RESERVE_TARGET=300
 SC_FILES=${SC_FILES:-/vendor/lib64/libllvm-qgl.so}
 SC_BIN=$MODDIR/bin/hold
 SC_PID=$RUN/shaderc.pid
+FIFO_PROP=sys.use_fifo_ui
+FIFO_MARK=$RUN/fifo.live # system_server's pid and what it started with, while the property says otherwise
+SOFT_AFTER=${SOFT_AFTER:-1}
 SYSTEMUI=com.android.systemui
 HOME_FALLBACK=com.sec.android.app.launcher
 
@@ -114,6 +121,7 @@ log() {
 
 # Only these keys with 0 or 1 are read; nothing in the file is executed.
 load_conf() {
+    FIFO=0
     GPU=1
     KV=0
     RESERVE=1
@@ -128,6 +136,7 @@ load_conf() {
     while IFS='=' read -r k v || [ -n "$k" ]; do
         case $v in 0 | 1) ;; *) continue ;; esac
         case $k in
+        FIFO) FIFO=$v ;;
         GPU) GPU=$v ;;
         KVMALLOC) KV=$v ;;
         RESERVE) RESERVE=$v ;;
@@ -148,8 +157,8 @@ load_conf() {
 }
 
 save_conf() {
-    printf 'GPU=%s\nKVMALLOC=%s\nRESERVE=%s\nSHADERC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
-        "$GPU" "$KV" "$RESERVE" "$SC" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'FIFO=%s\nGPU=%s\nKVMALLOC=%s\nRESERVE=%s\nSHADERC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
+        "$FIFO" "$GPU" "$KV" "$RESERVE" "$SC" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
 }
 
 # wanted <key>: is this switch on in the settings?
@@ -1071,11 +1080,14 @@ keep_drop_all() {
 
 # keep_state <key>. KS: on, wait (the group is there, its process is not in it
 # yet), off, na (cannot be used here, see KEEP_WHY) or none (this phone has no
-# such process). KKB: what the group holds; KMIN: its floor, or its heap where it keeps that.
+# such process). KKB: what the group holds; KMIN: its floor, or its heap where
+# it keeps that; KRULE says which, floor or heap.
 keep_state() {
     KS=off
     KKB=
     KMIN=
+    KRULE=floor
+    heap "$1" && KRULE=heap
     if [ -n "$KEEP_WHY" ]; then
         KS=na
         return 0
@@ -1114,6 +1126,85 @@ keep_state() {
     *K) KMIN=${v%K} ;;
     *) kib "$v" && KMIN=$KIB ;;
     esac
+    return 0
+}
+
+# ---------------------------------------------------------------- fifo
+
+# While an app is in front, Android can run its main thread and its render
+# thread as real-time threads (SCHED_FIFO, priority 1), so a frame does not
+# wait for a CPU behind the threads of other apps. The switch is Android's own,
+# in ActivityManagerService, and system_server reads it once, as it starts.
+# Set after that, the property waits for Android to start again: "soft" does
+# that on the running kernel. At boot post-fs-data.sh sets it before Android
+# starts. It is for every app in front, games too, and a real-time thread that
+# never rests keeps its CPU, so it is off unless switched on.
+
+# FIFO_NOW: what the property says. FIFO_LIVE: what Android started with.
+# FIFO_STATE: on, off, or restart while the two differ.
+fifo_state() {
+    FIFO_NOW=0
+    [ "$(getprop "$FIFO_PROP" 2>/dev/null)" = 1 ] && FIFO_NOW=1
+    FIFO_LIVE=$FIFO_NOW
+    if [ -f "$FIFO_MARK" ]; then
+        f_pid=
+        f_live=
+        read -r f_pid f_live 2>/dev/null <"$FIFO_MARK"
+        pids_of server
+        if [ -n "$PIDS" ] && [ "$PIDS" = "$f_pid" ]; then
+            case $f_live in 0 | 1) FIFO_LIVE=$f_live ;; esac
+        else
+            # Android has started again since, and read the property
+            rm -f "$FIFO_MARK"
+        fi
+    fi
+    if [ "$FIFO_NOW" != "$FIFO_LIVE" ]; then
+        FIFO_STATE=restart
+    elif [ "$FIFO_NOW" = 1 ]; then
+        FIFO_STATE=on
+    else
+        FIFO_STATE=off
+    fi
+}
+
+# fifo_set <0|1>: the property, and a note of what Android runs with while
+# that is something else
+fifo_set() {
+    fifo_state
+    [ "$FIFO_NOW" = "$1" ] && return 0
+    f_live=$FIFO_LIVE
+    setprop "$FIFO_PROP" "$1" 2>/dev/null
+    pids_of server
+    if [ -n "$PIDS" ] && [ "$f_live" != "$1" ]; then
+        echo "$PIDS $f_live" >"$FIFO_MARK"
+    else
+        rm -f "$FIFO_MARK"
+    fi
+    fifo_state
+    [ "$FIFO_NOW" = "$1" ] || return 1
+    if [ "$FIFO_STATE" = restart ]; then
+        log "fifo: property $1, in effect once Android starts again"
+    else
+        log "fifo: property $1"
+    fi
+}
+
+fifo_on() {
+    fifo_set 1
+}
+
+fifo_off() {
+    fifo_set 0
+}
+
+# Before Android starts. setprop would wait for init here while init waits for
+# this script, so the property is written the way root managers write theirs.
+fifo_early() {
+    for f_rp in resetprop /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop; do
+        command -v "$f_rp" >/dev/null 2>&1 || continue
+        "$f_rp" -n "$FIFO_PROP" 1 >/dev/null 2>&1 && log "fifo: property 1, before Android starts"
+        return 0
+    done
     return 0
 }
 
@@ -1251,6 +1342,7 @@ apply() {
     if [ "$KV" = 1 ]; then kv_on; fi
     if [ "$RESERVE" = 1 ]; then reserve_on; fi
     if [ "$SC" = 1 ]; then sc_on; fi
+    if [ "$FIFO" = 1 ]; then fifo_on; fi
     [ "$1" = boot ] && return 0
     official_check
     [ -n "$OFFICIAL" ] || official_known
@@ -1277,16 +1369,19 @@ status() {
     gpu_state
     kv_state
     reserve_state
+    fifo_state
     official_known
     KEEP_WHY=
     keep_avail || KEEP_WHY=controller
     [ "$OFFICIAL" = 1 ] && KEEP_WHY=official
     paused=0
     [ -f "$PAUSE" ] && paused=1
-    echo "api=6"
+    echo "api=7"
     echo "version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "build=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "paused=$paused"
+    echo "fifo=$FIFO"
+    echo "fifo_state=$FIFO_STATE"
     echo "gpu=$GPU"
     echo "gpu_state=$GPU_STATE"
     echo "gpu_why=$GPU_WHY"
@@ -1320,6 +1415,7 @@ status() {
         echo "${d}_state=$KS"
         echo "${d}_kb=$KKB"
         echo "${d}_min_kb=$KMIN"
+        echo "${d}_rule=$KRULE"
     done
 }
 
@@ -1332,6 +1428,7 @@ set)
     kv_guard
     case $3 in 0 | 1) ;; *) echo "error=value" && exit 1 ;; esac
     case $2 in
+    fifo) FIFO=$3 && fn=fifo ;;
     gpu) GPU=$3 && fn=gpu ;;
     kvmalloc) KV=$3 && fn=kv ;;
     reserve) RESERVE=$3 && fn=reserve ;;
@@ -1353,6 +1450,24 @@ resume)
     log "resumed"
     apply
     echo "ok=1"
+    ;;
+soft)
+    log "Android is started again"
+    detach softnow
+    echo "ok=1"
+    ;;
+softnow)
+    # after the caller has its answer
+    sleep "$SOFT_AFTER" 2>/dev/null
+    am restart >/dev/null 2>&1
+    ;;
+early)
+    # post-fs-data. A start that did not finish leaves the phone as it is,
+    # as "guard" finds a moment later.
+    [ -f "$PAUSE" ] && exit 0
+    [ -f "$GUARD" ] && exit 0
+    load_conf
+    if [ "$FIFO" = 1 ]; then fifo_early; fi
     ;;
 watch) watch "$2" ;;
 takeover) takeover ;;
@@ -1377,7 +1492,7 @@ guard)
 settled) rm -f "$GUARD" ;;
 log) tail -n "${2:-50}" "$LOG" 2>/dev/null ;;
 *)
-    echo "usage: dejank.sh status | set <gpu|kvmalloc|reserve|shaderc|ui|home|server> <0|1> | apply | resume | log [lines]"
+    echo "usage: dejank.sh status | set <fifo|gpu|kvmalloc|reserve|shaderc|ui|home|server> <0|1> | apply | resume | soft | log [lines]"
     exit 1
     ;;
 esac

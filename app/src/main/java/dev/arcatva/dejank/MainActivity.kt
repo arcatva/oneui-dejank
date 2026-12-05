@@ -114,6 +114,8 @@ class Actions(
     val set: (String, Boolean) -> Unit,
     val apply: () -> Unit,
     val resume: () -> Unit,
+    /** Starts Android again on the running kernel. */
+    val soft: () -> Unit,
     val copyReport: () -> Unit,
     val openSource: () -> Unit,
     val setTheme: (ThemeChoice) -> Unit,
@@ -134,6 +136,7 @@ fun App(theme: ThemeChoice, onTheme: (ThemeChoice) -> Unit, vm: MainViewModel = 
             set = vm::set,
             apply = vm::apply,
             resume = vm::resume,
+            soft = vm::soft,
             copyReport = { vm.report { copyText(context, it) } },
             openSource = { openUrl(context, SOURCE_URL) },
             setTheme = onTheme,
@@ -166,7 +169,7 @@ fun App(theme: ThemeChoice, onTheme: (ThemeChoice) -> Unit, vm: MainViewModel = 
 
 /**
  * The whole screen for a given state; no view model, so it can be rendered in
- * tests. [initialTile] opens the screen with that tile's details.
+ * tests. [initialGroup] opens the screen with that group's switches.
  */
 @Composable
 fun AppScaffold(
@@ -176,14 +179,14 @@ fun AppScaffold(
     theme: ThemeChoice = ThemeChoice.DARK,
     snackbar: SnackbarHostState = remember { SnackbarHostState() },
     appVersion: String = "",
-    initialTile: Tile? = null,
+    initialGroup: Group? = null,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val status = (state.screen as? Screen.Ready)?.status?.takeIf { it.api == EXPECTED_API }
     val wide = LocalConfiguration.current.screenWidthDp >= WIDE_FROM_DP
-    var openName by rememberSaveable { mutableStateOf(initialTile?.name) }
-    val open = Tile.entries.firstOrNull { it.name == openName }
-    // On a narrow screen a tile's details are a screen of their own, left with Back.
+    var openName by rememberSaveable { mutableStateOf(initialGroup?.name) }
+    val open = Group.entries.firstOrNull { it.name == openName }
+    // On a narrow screen a group's switches are a screen of their own, left with Back.
     val inDetail = status != null && !wide && open != null
     BackHandler(enabled = inDetail) { openName = null }
     Scaffold(

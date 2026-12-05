@@ -61,6 +61,9 @@ class MainViewModel : ViewModel() {
 
     fun resume() = act { if (Ctl.resume()) R.string.msg_resumed else R.string.msg_failed }
 
+    /** Android starts again a moment later and takes this app with it. */
+    fun soft() = act { if (Ctl.soft()) null else R.string.msg_failed }
+
     /** Hands [onReady] the report on the main thread. */
     fun report(onReady: (String) -> Unit) {
         viewModelScope.launch {

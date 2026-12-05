@@ -3,7 +3,7 @@ package dev.arcatva.dejank
 import java.util.Locale
 
 /** The version of dejank.sh's status output this app understands. */
-const val EXPECTED_API = 6
+const val EXPECTED_API = 7
 
 enum class ThemeChoice(val label: Int) {
     DARK(R.string.theme_dark),
@@ -21,6 +21,9 @@ enum class FixState {
     ON,
     OFF,
 
+    /** Set, and in effect once Android has started again; switched off, at work until then. */
+    RESTART,
+
     /** Cannot work on this device. */
     NA,
 
@@ -31,6 +34,7 @@ enum class FixState {
     companion object {
         fun parse(text: String?): FixState = when (text) {
             "on" -> ON
+            "restart" -> RESTART
             "na" -> NA
             "err" -> ERR
             else -> OFF
@@ -49,14 +53,19 @@ fun lineOf(id: Int, vararg args: Any): Line = Line(id, args.toList())
 /** A plural: [quantity] picks the form and is its first argument. */
 fun countOf(id: Int, quantity: Int, vararg args: Any): Line = Line(id, listOf<Any>(quantity) + args, quantity)
 
-/** The fixes that are one switch each. [key] is the name dejank.sh knows each by. */
-enum class Fix(val key: String, val switch: Int) {
-    GPU("gpu", R.string.gpu_switch),
-    KVMALLOC("kvmalloc", R.string.kvmalloc_switch),
-    RESERVE("reserve", R.string.reserve_switch),
+/**
+ * The fixes that are one switch each. [key] is the name dejank.sh knows each
+ * by; [role] is the line under its name.
+ */
+enum class Fix(val key: String, val title: Int, val role: Int) {
+    /** Android's own switch for the threads that draw the app in front. */
+    FIFO("fifo", R.string.fifo_title, R.string.fifo_role),
+    GPU("gpu", R.string.gpu_title, R.string.gpu_role),
+    KVMALLOC("kvmalloc", R.string.kvmalloc_title, R.string.kvmalloc_role),
+    RESERVE("reserve", R.string.reserve_title, R.string.reserve_role),
 
-    /** A file of the GPU driver held in RAM. Its switch is on the page of what is kept. */
-    SHADERC("shaderc", R.string.shaderc_title),
+    /** A file of the GPU driver held in RAM. Its switch is on the screen of what is kept. */
+    SHADERC("shaderc", R.string.shaderc_title, R.string.shaderc_role),
 }
 
 /**
@@ -99,8 +108,10 @@ data class Kept(
     val state: KeepState = KeepState.OFF,
     /** What the memory group holds. */
     val kb: Long? = null,
-    /** Its floor: what is never reclaimed. Null while the process settles and everything is kept. */
+    /** Its floor, or its heap where it keeps that. Null while the process settles and everything is kept. */
     val minKb: Long? = null,
+    /** What is kept of it: "heap", none of which is swapped out, or "floor", below which nothing is reclaimed. */
+    val rule: String = "",
 ) {
     val active: Boolean get() = state == KeepState.ON || state == KeepState.WAIT
 
@@ -108,11 +119,23 @@ data class Kept(
     val keptKb: Long? get() = minKb ?: kb
 }
 
-/** The tiles of the first screen. A tile of [fixes] has a switch for each and one sentence [about] them. */
-enum class Tile(val title: Int, val icon: Int, val fixes: List<Fix> = emptyList(), val about: Int = 0) {
-    ALLOC(R.string.tile_alloc, R.drawable.ic_gpu, listOf(Fix.GPU, Fix.KVMALLOC), R.string.alloc_about),
-    RESERVE(R.string.tile_reserve, R.drawable.ic_reserve, listOf(Fix.RESERVE), R.string.reserve_about),
-    KEEP(R.string.tile_keep, R.drawable.ic_keep),
+/**
+ * What the first screen lists. Each opens a screen with a switch for each of
+ * its [fixes] and one sentence [about] them; [promise] says in a few words what
+ * it is for.
+ */
+enum class Group(val title: Int, val icon: Int, val promise: Int, val about: Int, val fixes: List<Fix>) {
+    THREAD(R.string.group_thread, R.drawable.ic_thread, R.string.thread_promise, R.string.thread_about, listOf(Fix.FIFO)),
+
+    /** The processes of [Keep], and one fix. */
+    KEEP(R.string.group_keep, R.drawable.ic_keep, R.string.keep_promise, R.string.keep_about, listOf(Fix.SHADERC)),
+    ALLOC(
+        R.string.group_alloc,
+        R.drawable.ic_gpu,
+        R.string.alloc_promise,
+        R.string.alloc_about,
+        listOf(Fix.GPU, Fix.KVMALLOC, Fix.RESERVE),
+    ),
 }
 
 /** What `dejank.sh status` reported. */
@@ -131,8 +154,6 @@ data class Status(
     val kvmallocWhy: String = "",
     /** Why nothing can be kept in RAM here: "official" (Android does it itself), "controller", or empty. */
     val keepWhy: String = "",
-    /** The most all floors may come to together. */
-    val keepCapKb: Long? = null,
     /** Why the shader compiler cannot be held: "file" (no such library here), "build", "start", or empty. */
     val shadercWhy: String = "",
     /** What is held of it. */
@@ -154,26 +175,41 @@ data class Status(
 
     val anyPending: Boolean get() = !paused && (Fix.entries.any { pending(it) } || keepPending)
 
+    /** Android has to start again before the real-time threads are as their switch says. */
+    val needsRestart: Boolean get() = !paused && state(Fix.FIFO) == FixState.RESTART
+
+    /** At work right now. One that waits for a restart is at work only if it was switched off. */
+    fun active(fix: Fix): Boolean = when (state(fix)) {
+        FixState.ON -> true
+        FixState.RESTART -> !wanted(fix)
+        FixState.OFF, FixState.NA, FixState.ERR -> false
+    }
+
     private val shadercOn: Boolean get() = state(Fix.SHADERC) == FixState.ON
 
     /** Applying would restart System UI or the home app. */
     val applyRestarts: Boolean get() = Keep.entries.any { it.restarts && pending(it) }
 
-    /** Everything that is kept in RAM right now. */
-    val keptKb: Long get() = Keep.entries.sumOf { k -> kept(k).let { if (it.active) it.keptKb ?: 0L else 0L } }
+    /** Everything that is kept in RAM right now: the processes and the shader compiler. */
+    val keptKb: Long
+        get() = Keep.entries.sumOf { k -> kept(k).let { if (it.active) it.keptKb ?: 0L else 0L } } +
+            (if (shadercOn) shadercKb ?: 0L else 0L)
 
+    /** How many processes are kept. */
     val keptCount: Int get() = Keep.entries.count { kept(it).active }
 
-    fun on(tile: Tile): Boolean =
-        if (tile == Tile.KEEP) keptCount > 0 || shadercOn else tile.fixes.any { state(it) == FixState.ON }
+    /** How many switches of a group are at work. */
+    fun count(group: Group): Int = group.fixes.count { active(it) } + (if (group == Group.KEEP) keptCount else 0)
 
-    /** A fix of this tile was switched on and the kernel would not have it. */
-    private fun failed(tile: Tile): Boolean = tile.fixes.any { wanted(it) && state(it) == FixState.ERR }
+    /** A fix of this group was switched on and the phone would not have it. */
+    private fun failed(group: Group): Boolean = group.fixes.any { wanted(it) && state(it) == FixState.ERR }
 
-    val working: Int get() = Tile.entries.count { on(it) }
+    /** How many switches are at work in all. */
+    val working: Int get() = Group.entries.sumOf { count(it) }
 
     fun tone(fix: Fix): Tone = when (state(fix)) {
         FixState.ON -> Tone.GOOD
+        FixState.RESTART -> Tone.WAITING
         FixState.ERR -> Tone.BAD
         FixState.NA -> Tone.IDLE
         FixState.OFF -> if (wanted(fix)) Tone.WAITING else Tone.IDLE
@@ -192,14 +228,16 @@ data class Status(
     fun note(fix: Fix): Line? = when (state(fix)) {
         FixState.ON -> null
         FixState.OFF -> if (wanted(fix)) lineOf(R.string.not_applied) else null
+        FixState.RESTART -> lineOf(R.string.restart_needed)
         FixState.ERR -> lineOf(
             when {
-                fix == Fix.RESERVE || fix == Fix.SHADERC -> R.string.failed
                 fix == Fix.KVMALLOC && kvmallocWhy == "reboot" -> R.string.kvmalloc_err_reboot
-                else -> R.string.gpu_err
+                fix == Fix.GPU || fix == Fix.KVMALLOC -> R.string.gpu_err
+                else -> R.string.failed
             },
         )
         FixState.NA -> when (fix) {
+            Fix.FIFO -> lineOf(R.string.not_supported)
             Fix.RESERVE -> lineOf(R.string.reserve_na)
             Fix.GPU -> when (gpuWhy) {
                 "driver" -> lineOf(R.string.gpu_na_driver)
@@ -223,11 +261,22 @@ data class Status(
     private fun noBuild(): Line =
         if (gpuSeries.isEmpty()) lineOf(R.string.gpu_na_kernel) else lineOf(R.string.gpu_na_series, gpuSeries)
 
-    /** Next to a process's switch: how much of it is kept, or what it waits for. Null when there is nothing to say. */
+    /**
+     * Next to a process's switch: how much of it is kept and by which rule, or
+     * what it waits for. Null when there is nothing to say.
+     */
     fun value(keep: Keep): Line? {
         val k = kept(keep)
         return when (k.state) {
-            KeepState.ON -> k.keptKb?.let { lineOf(R.string.plain, size(it)) }
+            KeepState.ON -> k.keptKb?.let {
+                when {
+                    // still settling: everything is kept, by no rule yet
+                    k.minKb == null -> lineOf(R.string.plain, size(it))
+                    k.rule == "heap" -> lineOf(R.string.kept_heap, size(it))
+                    k.rule == "floor" -> lineOf(R.string.kept_floor, size(it))
+                    else -> lineOf(R.string.plain, size(it))
+                }
+            }
             KeepState.WAIT -> lineOf(R.string.kept_wait)
             KeepState.NONE -> lineOf(R.string.kept_none)
             // why is said once, above the switches
@@ -243,40 +292,42 @@ data class Status(
     private fun short(fix: Fix): Line = when (state(fix)) {
         FixState.ON -> lineOf(R.string.on)
         FixState.OFF -> lineOf(if (wanted(fix)) R.string.not_applied else R.string.off)
+        FixState.RESTART -> lineOf(R.string.restart_needed)
         FixState.ERR -> lineOf(R.string.failed)
         FixState.NA -> lineOf(if (fix == Fix.GPU && gpuWhy == "setting") R.string.not_needed else R.string.not_supported)
     }
 
-    /** What a tile says under its name: a word, or for what is kept, how many and how much. */
-    fun short(tile: Tile): Line = when (tile) {
-        Tile.ALLOC, Tile.RESERVE -> when {
-            failed(tile) -> lineOf(R.string.failed)
-            on(tile) -> lineOf(R.string.on)
-            else -> short(tile.fixes.first())
-        }
-        Tile.KEEP -> when {
-            keepWhy.isEmpty() && keptCount > 0 -> countOf(R.plurals.keep_short, keptCount, size(keptKb))
-            shadercOn -> lineOf(R.string.on)
-            pending(Fix.SHADERC) -> lineOf(R.string.not_applied)
+    /** What the first screen says beside a group: a word, how much is kept, or how many switches are on. */
+    fun short(group: Group): Line = when (group) {
+        Group.THREAD -> short(Fix.FIFO)
+        Group.KEEP -> when {
+            count(group) > 0 -> lineOf(R.string.plain, size(keptKb))
+            failed(group) -> lineOf(R.string.failed)
+            pending(Fix.SHADERC) || keepPending -> lineOf(R.string.not_applied)
             keepWhy == "official" -> lineOf(R.string.built_in)
             keepWhy.isNotEmpty() -> lineOf(R.string.not_supported)
-            keepPending -> lineOf(R.string.not_applied)
             else -> lineOf(R.string.off)
+        }
+        Group.ALLOC -> when {
+            failed(group) -> lineOf(R.string.failed)
+            count(group) > 0 -> countOf(R.plurals.switches_on, count(group))
+            group.fixes.any { pending(it) } -> lineOf(R.string.not_applied)
+            else -> short(group.fixes.first())
         }
     }
 
-    fun tone(tile: Tile): Tone = when (tile) {
-        Tile.ALLOC, Tile.RESERVE -> when {
-            failed(tile) -> Tone.BAD
-            on(tile) -> Tone.GOOD
-            else -> tone(tile.fixes.first())
+    fun tone(group: Group): Tone = when (group) {
+        Group.THREAD -> tone(Fix.FIFO)
+        Group.KEEP -> when {
+            count(group) > 0 -> Tone.GOOD
+            failed(group) -> Tone.BAD
+            pending(Fix.SHADERC) || keepPending -> Tone.WAITING
+            else -> Tone.IDLE
         }
-        Tile.KEEP -> when {
-            shadercOn -> Tone.GOOD
-            pending(Fix.SHADERC) -> Tone.WAITING
-            keepWhy.isNotEmpty() -> Tone.IDLE
-            keptCount > 0 -> Tone.GOOD
-            keepPending -> Tone.WAITING
+        Group.ALLOC -> when {
+            failed(group) -> Tone.BAD
+            count(group) > 0 -> Tone.GOOD
+            group.fixes.any { pending(it) } -> Tone.WAITING
             else -> Tone.IDLE
         }
     }
@@ -307,7 +358,6 @@ fun parseStatus(text: String): Status? {
         gpuSeries = map["gpu_series"].orEmpty(),
         kvmallocWhy = map["kvmalloc_why"].orEmpty(),
         keepWhy = map["keep_why"].orEmpty(),
-        keepCapKb = map["keep_cap_kb"]?.toLongOrNull(),
         shadercWhy = map["shaderc_why"].orEmpty(),
         shadercKb = map["shaderc_kb"]?.toLongOrNull(),
         kept = Keep.entries.associateWith { keep ->
@@ -317,6 +367,7 @@ fun parseStatus(text: String): Status? {
                 kb = map[keep.key + "_kb"]?.toLongOrNull(),
                 // "max" while the process settles: no floor yet, everything is kept
                 minKb = map[keep.key + "_min_kb"]?.toLongOrNull(),
+                rule = map[keep.key + "_rule"].orEmpty(),
             )
         },
     )

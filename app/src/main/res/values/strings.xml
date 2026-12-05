@@ -3,25 +3,41 @@
     <string name="app_name" translatable="false">Dejank</string>
     <string name="title" translatable="false">One UI Dejank</string>
     <string name="plain" translatable="false">%1$s</string>
-    <string name="tagline">Memory fixes for animation stutter</string>
+    <string name="tagline">Scheduling and memory fixes for animation stutter</string>
     <string name="headline_paused">Paused</string>
     <plurals name="fixes_working">
         <item quantity="one">%d fix active</item>
         <item quantity="other">%d fixes active</item>
     </plurals>
 
-    <string name="tile_alloc">Memory allocation</string>
-    <string name="tile_reserve">Memory reserve</string>
-    <string name="tile_keep">Kept in RAM</string>
+    <string name="group_thread">UI threads</string>
+    <string name="group_keep">Kept in RAM</string>
+    <string name="group_alloc">Memory allocation</string>
+    <string name="thread_promise">The app in front does not queue for a CPU</string>
+    <string name="keep_promise">UI processes are not swapped out</string>
+    <string name="alloc_promise">Allocations do not wait for reclaim</string>
+    <plurals name="switches_on">
+        <item quantity="one">%d on</item>
+        <item quantity="other">%d on</item>
+    </plurals>
     <string name="on">On</string>
     <string name="off">Off</string>
     <string name="not_applied">Not applied</string>
+    <string name="restart_needed">Restart needed</string>
     <string name="not_needed">Not needed</string>
     <string name="not_supported">Not supported</string>
     <string name="failed">Failed</string>
     <string name="built_in">Built in</string>
 
-    <string name="gpu_switch">GPU: fall back to smaller pages</string>
+    <string name="fifo_title">Real-time scheduling</string>
+    <string name="fifo_role" translatable="false">sys.use_fifo_ui</string>
+    <string name="thread_about">The main and render threads of the app in front run as real-time threads and no longer queue for a CPU behind background threads.</string>
+    <string name="fifo_note">Built into Android, off by default. Applies to every app in front and may use more power.</string>
+    <string name="soft_title">Takes effect after a soft restart</string>
+    <string name="soft_text">All apps close during the restart.</string>
+
+    <string name="gpu_title">GPU memory</string>
+    <string name="gpu_role">Falls back to smaller pages when large ones run short</string>
     <string name="alloc_about">Prevents allocations from blocking on memory reclaim.</string>
     <string name="gpu_na_driver">No Adreno driver detected</string>
     <string name="gpu_na_setting">Not needed with this driver</string>
@@ -29,21 +45,22 @@
     <string name="gpu_na_series">%1$s is not supported yet</string>
     <string name="gpu_err">The kernel rejected the module</string>
 
-    <string name="kvmalloc_switch">Kernel: fall back to vmalloc</string>
+    <string name="kvmalloc_title">Kernel</string>
+    <string name="kvmalloc_role">Falls back to vmalloc when contiguous memory runs short</string>
     <string name="kvmalloc_na_builtin">Built into this kernel</string>
     <string name="kvmalloc_err_reboot">Turned off: the device restarted after it was enabled</string>
 
-    <string name="reserve_switch">Raise the reclaim watermark</string>
-    <string name="reserve_about">Background reclaim starts at about 3% free memory instead of under 1%.</string>
+    <string name="reserve_title">Reclaim watermark</string>
+    <string name="reserve_role">Background reclaim starts at about 3% free memory instead of under 1%</string>
     <string name="reserve_na">Not supported by this kernel</string>
 
-    <plurals name="keep_short">
-        <item quantity="one">%1$d process, %2$s</item>
-        <item quantity="other">%1$d processes, %2$s</item>
+    <plurals name="kept_items">
+        <item quantity="one">kept in RAM, %d item</item>
+        <item quantity="other">kept in RAM, %d items</item>
     </plurals>
-    <string name="keep_floor">Floor</string>
-    <string name="keep_of">/ limit %1$s</string>
-    <string name="keep_about">Each enabled process gets a memory floor. Memory under the floor is not reclaimed.</string>
+    <string name="kept_heap">Heap %1$s</string>
+    <string name="kept_floor">Floor %1$s</string>
+    <string name="keep_about">System UI and the home app keep their heap out of swap. system_server keeps a memory floor.</string>
     <string name="keep_na_official">Built into this version of Android</string>
     <string name="keep_na_controller">Not supported by this kernel</string>
     <string name="keep_apps">Apps</string>

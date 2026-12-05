@@ -34,6 +34,7 @@ class ScreenshotTest {
         set = { _, _ -> },
         apply = {},
         resume = {},
+        soft = {},
         copyReport = {},
         openSource = {},
         setTheme = {},
@@ -41,15 +42,16 @@ class ScreenshotTest {
 
     private fun status(vararg change: Pair<String, String>): Status {
         val map = linkedMapOf(
-            "api" to "6", "version" to "v0.2.0", "build" to "4", "paused" to "0",
+            "api" to "7", "version" to "v0.2.0", "build" to "4", "paused" to "0",
+            "fifo" to "0", "fifo_state" to "off",
             "gpu" to "1", "gpu_state" to "on", "gpu_why" to "", "gpu_was" to "2",
             "kvmalloc" to "0", "kvmalloc_state" to "off", "kvmalloc_why" to "", "kvmalloc_seen" to "", "kvmalloc_changed" to "",
             "reserve" to "1", "reserve_state" to "on", "reserve_now" to "300", "reserve_stock" to "73",
             "shaderc" to "0", "shaderc_state" to "off", "shaderc_why" to "", "shaderc_kb" to "",
             "keep_why" to "", "mem_total_kb" to "11351040", "keep_cap_kb" to "1135100",
-            "ui" to "1", "ui_state" to "on", "ui_kb" to "286720", "ui_min_kb" to "137216",
-            "home" to "1", "home_state" to "on", "home_kb" to "188416", "home_min_kb" to "124928",
-            "server" to "0", "server_state" to "off", "server_kb" to "", "server_min_kb" to "",
+            "ui" to "1", "ui_state" to "on", "ui_kb" to "941056", "ui_min_kb" to "465920", "ui_rule" to "heap",
+            "home" to "1", "home_state" to "on", "home_kb" to "477184", "home_min_kb" to "245760", "home_rule" to "heap",
+            "server" to "0", "server_state" to "off", "server_kb" to "", "server_min_kb" to "", "server_rule" to "floor",
         )
         change.forEach { (k, v) -> map[k] = v }
         return parseStatus(map.entries.joinToString("\n") { "${it.key}=${it.value}" })!!
@@ -63,16 +65,21 @@ class ScreenshotTest {
 
     /** Everything in the chain switched on, the way a phone looks a while after that. */
     private val all = arrayOf(
-        "server" to "1", "server_state" to "on", "server_kb" to "231424", "server_min_kb" to "150528",
+        "server" to "1", "server_state" to "on", "server_kb" to "460800", "server_min_kb" to "474112",
         "shaderc" to "1", "shaderc_state" to "on", "shaderc_kb" to "23120",
+        "kvmalloc" to "1", "kvmalloc_state" to "on", "kvmalloc_seen" to "1300", "kvmalloc_changed" to "1234",
+        "fifo" to "1", "fifo_state" to "on",
     )
+
+    /** The real-time threads were just switched on: Android has to start again. */
+    private val restart = arrayOf("fifo" to "1", "fifo_state" to "restart")
 
     private fun shoot(
         name: String,
         state: UiState,
         theme: ThemeChoice = ThemeChoice.DARK,
         fontScale: Float = 1f,
-        open: Tile? = null,
+        open: Group? = null,
         tap: String? = null,
         tapIndex: Int = 0,
     ) {
@@ -86,7 +93,7 @@ class ScreenshotTest {
                         onRetry = {},
                         theme = theme,
                         appVersion = "v0.2.0",
-                        initialTile = open,
+                        initialGroup = open,
                     )
                 }
             }
@@ -121,31 +128,59 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w412dp-h1300dp-night-xhdpi")
-    fun keepDetail() = shoot("keep_detail", ready(), open = Tile.KEEP)
+    fun keepDetail() = shoot("keep_detail", ready(), open = Group.KEEP)
 
     @Test
     @Config(qualifiers = "w412dp-h1300dp-night-xhdpi")
-    fun keepDetailAllOn() = shoot("keep_detail_all_on", ready(*all), open = Tile.KEEP)
+    fun keepDetailAllOn() = shoot("keep_detail_all_on", ready(*all), open = Group.KEEP)
 
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h1300dp-night-xhdpi")
-    fun keepDetailChinese() = shoot("keep_detail_zh", ready(*all), open = Tile.KEEP)
+    fun keepDetailChinese() = shoot("keep_detail_zh", ready(*all), open = Group.KEEP)
 
     @Test
     @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
-    fun allocDetail() = shoot("alloc_detail", ready(), open = Tile.ALLOC)
+    fun allocDetail() = shoot("alloc_detail", ready(), open = Group.ALLOC)
 
     @Test
     @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
-    fun reserveDetail() = shoot("reserve_detail", ready(), open = Tile.RESERVE)
+    fun threadDetail() = shoot("thread_detail", ready(), open = Group.THREAD)
+
+    @Test
+    @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
+    fun threadDetailOn() = shoot("thread_detail_on", ready(*all), open = Group.THREAD)
+
+    @Test
+    @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
+    fun threadDetailRestart() = shoot("thread_detail_restart", ready(*restart), open = Group.THREAD)
 
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h800dp-night-xhdpi")
-    fun allocDetailChinese() = shoot("alloc_detail_zh", ready(), open = Tile.ALLOC)
+    fun threadDetailRestartChinese() = shoot("thread_detail_restart_zh", ready(*restart), open = Group.THREAD)
+
+    @Test
+    @Config(qualifiers = "w340dp-h900dp-night-xhdpi")
+    fun narrowLargeThread() = shoot("narrow_large_thread", ready(*restart), fontScale = 1.3f, open = Group.THREAD)
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w412dp-h900dp-night-xhdpi")
+    fun homeAllOnChinese() = shoot("home_all_on_zh", ready(*all))
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w412dp-h900dp-night-xhdpi")
+    fun homeRestartChinese() = shoot("home_restart_zh", ready(*restart))
+
+    /** Dialogs are windows of their own and are not in the picture, so this only checks that it opens. */
+    @Test
+    @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
+    fun restartAsksFirst() {
+        shoot("restart_tapped", ready(*restart), open = Group.THREAD, tap = "Restart")
+        rule.onNodeWithText("Restart now?").assertExists()
+    }
 
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h800dp-night-xhdpi")
-    fun reserveDetailChinese() = shoot("reserve_detail_zh", ready(), open = Tile.RESERVE)
+    fun allocDetailChinese() = shoot("alloc_detail_zh", ready(), open = Group.ALLOC)
 
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h1000dp-night-xhdpi")
@@ -153,32 +188,32 @@ class ScreenshotTest {
 
     private val hooked = arrayOf("kvmalloc" to "1", "kvmalloc_state" to "on", "kvmalloc_seen" to "1300", "kvmalloc_changed" to "1234")
 
-    /** Both switches of the tile on. */
+    /** The second switch of the group on as well. */
     @Test
     @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
-    fun allocDetailBoth() = shoot("alloc_detail_both", ready(*hooked), open = Tile.ALLOC)
+    fun allocDetailBoth() = shoot("alloc_detail_both", ready(*hooked), open = Group.ALLOC)
 
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h800dp-night-xhdpi")
-    fun allocDetailBothChinese() = shoot("alloc_detail_both_zh", ready(*hooked), open = Tile.ALLOC)
+    fun allocDetailBothChinese() = shoot("alloc_detail_both_zh", ready(*hooked), open = Group.ALLOC)
 
     /** The phone restarted right after the second switch: it is off again and says why. */
     @Test
     @Config(qualifiers = "zh-rCN-w412dp-h800dp-night-xhdpi")
     fun allocDetailTrippedChinese() =
-        shoot("alloc_detail_tripped_zh", ready("kvmalloc_state" to "err", "kvmalloc_why" to "reboot"), open = Tile.ALLOC)
+        shoot("alloc_detail_tripped_zh", ready("kvmalloc_state" to "err", "kvmalloc_why" to "reboot"), open = Group.ALLOC)
 
     @Test
     @Config(qualifiers = "w340dp-h900dp-night-xhdpi")
-    fun narrowLargeAlloc() = shoot("narrow_large_alloc", ready(*hooked), fontScale = 1.3f, open = Tile.ALLOC)
+    fun narrowLargeAlloc() = shoot("narrow_large_alloc", ready(*hooked), fontScale = 1.3f, open = Group.ALLOC)
 
     /** The kernel refused the module: the switch says so in one line. */
     @Test
     @Config(qualifiers = "w412dp-h800dp-night-xhdpi")
     fun allocDetailRefused() =
-        shoot("alloc_detail_refused", ready("gpu_state" to "err", "gpu_why" to "insmod", "gpu_was" to ""), open = Tile.ALLOC)
+        shoot("alloc_detail_refused", ready("gpu_state" to "err", "gpu_why" to "insmod", "gpu_was" to ""), open = Group.ALLOC)
 
-    /** An unfolded Fold: the tiles and one tile's details side by side. */
+    /** An unfolded Fold: the list and one group's switches side by side. */
     @Test
     @Config(qualifiers = "w880dp-h1100dp-night-xhdpi")
     fun unfolded() = shoot("unfolded", ready(*all))
@@ -195,7 +230,7 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w412dp-h1000dp-night-xhdpi")
-    fun otherPhoneKeep() = shoot("other_phone_keep", ready(*official), open = Tile.KEEP)
+    fun otherPhoneKeep() = shoot("other_phone_keep", ready(*official), open = Group.KEEP)
 
     private val official = arrayOf(
         "gpu_state" to "na", "gpu_why" to "kernel", "gpu_series" to "android15-6.6", "gpu_was" to "",
@@ -216,12 +251,12 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w340dp-h1900dp-night-xhdpi")
-    fun narrowLargeKeep() = shoot("narrow_large_keep", ready(*all), fontScale = 1.3f, open = Tile.KEEP)
+    fun narrowLargeKeep() = shoot("narrow_large_keep", ready(*all), fontScale = 1.3f, open = Group.KEEP)
 
     @Test
     @Config(qualifiers = "w412dp-h1300dp-night-xhdpi")
-    fun aTileOpensItsDetails() {
-        shoot("tile_tapped", ready(), tap = "Kept in RAM")
+    fun aGroupOpensItsSwitches() {
+        shoot("group_tapped", ready(), tap = "Kept in RAM")
         rule.onNodeWithText("System processes").assertExists()
         rule.onNodeWithText("system_server").assertExists()
     }

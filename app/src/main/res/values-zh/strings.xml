@@ -1,23 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tagline">针对动画卡顿的内存修复</string>
+    <string name="tagline">针对动画卡顿的调度与内存修复</string>
     <string name="headline_paused">已暂停</string>
     <plurals name="fixes_working">
         <item quantity="other">%d 项已生效</item>
     </plurals>
 
-    <string name="tile_alloc">内存分配</string>
-    <string name="tile_reserve">内存预留</string>
-    <string name="tile_keep">常驻内存</string>
+    <string name="group_thread">界面线程</string>
+    <string name="group_keep">常驻内存</string>
+    <string name="group_alloc">内存分配</string>
+    <string name="thread_promise">前台应用不排队等 CPU</string>
+    <string name="keep_promise">界面进程的内存不被换出</string>
+    <string name="alloc_promise">分配内存时不等待回收</string>
+    <plurals name="switches_on">
+        <item quantity="other">%d 项</item>
+    </plurals>
     <string name="on">已开启</string>
     <string name="off">已关闭</string>
     <string name="not_applied">未生效</string>
+    <string name="restart_needed">待重启</string>
     <string name="not_needed">无需启用</string>
     <string name="not_supported">不支持</string>
     <string name="failed">启用失败</string>
     <string name="built_in">系统已内置</string>
 
-    <string name="gpu_switch">显存：大页不足时回退小页</string>
+    <string name="fifo_title">实时调度</string>
+    <string name="thread_about">前台应用的主线程和渲染线程改用实时调度，不必与后台线程排队等待 CPU。</string>
+    <string name="fifo_note">Android 内置开关，默认关闭。对所有前台应用生效，可能增加耗电。</string>
+    <string name="soft_title">软重启后生效</string>
+    <string name="soft_text">重启时所有应用会关闭。</string>
+
+    <string name="gpu_title">显存</string>
+    <string name="gpu_role">大页不足时回退小页</string>
     <string name="alloc_about">避免在分配内存时阻塞等待内存回收。</string>
     <string name="gpu_na_driver">未检测到 Adreno 驱动</string>
     <string name="gpu_na_setting">当前驱动无需此修复</string>
@@ -25,20 +39,21 @@
     <string name="gpu_na_series">暂未适配 %1$s</string>
     <string name="gpu_err">内核拒绝加载模块</string>
 
-    <string name="kvmalloc_switch">内核：连续内存不足时回退 vmalloc</string>
+    <string name="kvmalloc_title">内核</string>
+    <string name="kvmalloc_role">连续内存不足时回退 vmalloc</string>
     <string name="kvmalloc_na_builtin">当前内核已内置</string>
     <string name="kvmalloc_err_reboot">开启后设备重启，已关闭</string>
 
-    <string name="reserve_switch">提高内存回收水位</string>
-    <string name="reserve_about">空闲内存降至约 3% 时即开始后台回收，默认为不足 1%。</string>
+    <string name="reserve_title">回收水位</string>
+    <string name="reserve_role">空闲内存降至约 3% 时开始后台回收，默认为不足 1%</string>
     <string name="reserve_na">当前内核不支持</string>
 
-    <plurals name="keep_short">
-        <item quantity="other">%1$d 个进程，%2$s</item>
+    <plurals name="kept_items">
+        <item quantity="other">常驻，%d 项</item>
     </plurals>
-    <string name="keep_floor">保底</string>
-    <string name="keep_of">/ 上限 %1$s</string>
-    <string name="keep_about">为已开启的进程设置内存保底，保底以内不被回收。</string>
+    <string name="kept_heap">堆 %1$s</string>
+    <string name="kept_floor">保底 %1$s</string>
+    <string name="keep_about">系统界面和桌面的堆内存不被换出；system_server 保留保底内存。</string>
     <string name="keep_na_official">当前系统已内置此功能</string>
     <string name="keep_na_controller">当前内核不支持</string>
     <string name="keep_apps">应用</string>

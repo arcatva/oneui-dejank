@@ -8,7 +8,7 @@ T=$(mktemp -d /tmp/dejank.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
 export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
-export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 FREE= BACK= REVIVE=0 T
+export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 SOFT_AFTER=0 FREE= BACK= REVIVE=0 T
 export SC_FILES=$T/vendor/libllvm-qgl.so
 # The floors are tried on System UI and the home app, where two of them meet
 # the cap. On the phone these two keep their heap; that has its own cases.
@@ -26,7 +26,7 @@ phone() {
         sleep 0.5
         rm -rf "$T/mod" "$DATA" "$RUN" "$PROC" "$VM" "$SYSMOD" "$CG" "$T/bin" "$T/pids" "$T/calls"
     }
-    rm -rf "$T/vendor"
+    rm -rf "$T/vendor" "$T/props"
     rm -f "$T/dumpsys.out" "$T/insmod.fail" "$T/hold.fail"
     mkdir -p "$T/mod/bin" "$T/vendor" "$T/mod/kmod" "$PROC/sys/kernel/random" "$VM" "$SYSMOD/msm_kgsl" "$CG/apps/uid_10056/pid_100" "$T/bin" "$T/pids"
     cp "$SRC"/*.sh "$SRC"/module.prop "$T/mod/"
@@ -149,7 +149,28 @@ for d in "$@"; do
     esac
 done
 EOF
-    printf '#!/bin/sh\necho 1\n' >"$T/bin/getprop"
+    # every property reads 1, but the one Android's own switch is kept in
+    cat >"$T/bin/getprop" <<'EOF'
+#!/bin/sh
+case $1 in sys.use_fifo_ui) cat "$T/props/$1" 2>/dev/null ;; *) echo 1 ;; esac
+EOF
+    cat >"$T/bin/setprop" <<'EOF'
+#!/bin/sh
+echo "setprop $*" >>"$T/calls"
+/bin/mkdir -p "$T/props"
+echo "$2" >"$T/props/$1"
+EOF
+    cat >"$T/bin/resetprop" <<'EOF'
+#!/bin/sh
+echo "resetprop $*" >>"$T/calls"
+[ "$1" = -n ] || exit 1
+/bin/mkdir -p "$T/props"
+echo "$3" >"$T/props/$2"
+EOF
+    cat >"$T/bin/am" <<'EOF'
+#!/bin/sh
+echo "am $*" >>"$T/calls"
+EOF
     printf '#!/bin/sh\nexit 0\n' >"$T/bin/sync"
     printf '#!/bin/sh\ncat "$T/dumpsys.out" 2>/dev/null\nexit 0\n' >"$T/bin/dumpsys"
     # the process list: pid and name
@@ -205,7 +226,7 @@ logged() { if grep -q -- "$2" "$DATA/log" 2>/dev/null; then ok; else bad "$1 -> 
 # ---------------------------------------------------------- a fresh phone
 phone
 S=$(ctl status)
-has "api" "$S" "api=6"
+has "api" "$S" "api=7"
 has "version" "$S" "version=$(sed -n 's/^version=//p' "$SRC/module.prop")"
 has "build" "$S" "build=$(sed -n 's/^versionCode=//p' "$SRC/module.prop")"
 has "everything is wanted by default" "$S" "gpu=1"
@@ -216,6 +237,8 @@ has "gpu not applied yet" "$S" "gpu_state=off"
 has "reserve not applied yet" "$S" "reserve_state=off"
 has "reserve shows the phone's value" "$S" "reserve_now=73"
 has "not paused" "$S" "paused=0"
+has "real-time threads are not wanted" "$S" "fifo=0"
+has "and off" "$S" "fifo_state=off"
 [ ! -e "$DATA/conf" ] && ok || bad "status saves nothing"
 
 # ---------------------------------------------------------- gpu
@@ -599,6 +622,98 @@ phone
 ctl apply >/dev/null
 not_called "and leaves it alone when the switch is off" "hold"
 
+# ---------------------------------------------------------- real-time threads for the app in front
+phone
+app system_server 900 1000
+expect "fifo on" "$(ctl set fifo 1)" "ok=1"
+called "the property is set" "setprop sys.use_fifo_ui 1"
+S=$(ctl status)
+has "fifo is wanted" "$S" "fifo=1"
+has "Android runs without it until it starts again" "$S" "fifo_state=restart"
+expect "what Android started with is noted" "$(cat "$RUN/fifo.live")" "900 0"
+logged "that is logged" "fifo: property 1, in effect once Android starts again"
+# Android starts again: system_server is another process
+app system_server 2900 9000
+has "now it is on" "$(ctl status)" "fifo_state=on"
+[ ! -e "$RUN/fifo.live" ] && ok || bad "the note of the old start is gone"
+expect "fifo off" "$(ctl set fifo 0)" "ok=1"
+called "the property is cleared" "setprop sys.use_fifo_ui 0"
+S=$(ctl status)
+has "fifo is no longer wanted" "$S" "fifo=0"
+has "and still at work until Android starts again" "$S" "fifo_state=restart"
+expect "on again before that" "$(ctl set fifo 1)" "ok=1"
+has "is on as if nothing happened" "$(ctl status)" "fifo_state=on"
+[ ! -e "$RUN/fifo.live" ] && ok || bad "nothing to wait for"
+
+# switched on and back off before Android started again
+phone
+app system_server 900 1000
+ctl set fifo 1 >/dev/null
+ctl set fifo 0 >/dev/null
+has "off as if nothing happened" "$(ctl status)" "fifo_state=off"
+
+# a property someone else set is reported and left alone
+phone
+app system_server 900 1000
+mkdir -p "$T/props" && echo 1 >"$T/props/sys.use_fifo_ui"
+S=$(ctl status)
+has "not wanted" "$S" "fifo=0"
+has "but on" "$S" "fifo_state=on"
+ctl apply >/dev/null
+not_called "apply leaves it alone" "setprop sys.use_fifo_ui"
+expect "switching it on changes nothing" "$(ctl set fifo 1)" "ok=1"
+not_called "the property is as wanted already" "setprop sys.use_fifo_ui"
+has "on" "$(ctl status)" "fifo_state=on"
+
+# after a reboot the root manager did not see: the property is gone
+phone
+app system_server 900 1000
+mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
+has "wanted and off" "$(ctl status)" "fifo_state=off"
+expect "apply" "$(ctl apply)" "ok=1"
+called "sets the property" "setprop sys.use_fifo_ui 1"
+has "and waits for Android to start again" "$(ctl status)" "fifo_state=restart"
+: >"$T/calls"
+expect "apply at boot does the same" "$(ctl apply boot)" "ok=1"
+not_called "nothing to set twice" "setprop sys.use_fifo_ui"
+
+# before Android starts
+phone
+ctl early
+not_called "early: nothing unless switched on" "resetprop"
+mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
+ctl early
+called "early: the property is written without init" "resetprop -n sys.use_fifo_ui 1"
+not_called "early: never through init" "setprop"
+logged "early is logged" "fifo: property 1, before Android starts"
+app system_server 900 1000
+has "Android then starts with it" "$(ctl status)" "fifo_state=on"
+
+phone
+mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
+: >"$DATA/paused"
+ctl early
+not_called "early: paused does nothing" "resetprop"
+rm "$DATA/paused"
+echo "00000000-old" >"$DATA/starting"
+ctl early
+not_called "early: nor does a start that did not finish" "resetprop"
+
+# post-fs-data.sh is that and nothing else
+phone
+mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
+export SHELL_CMD
+echo 'sh() { $SHELL_CMD -c '"'"'. "$T/prelude.sh"; . "$0"'"'"' "$@"; }' >"$T/prelude-sh.sh"
+PATH="$T/bin:$PATH" $SHELL_CMD -c '. "$T/prelude.sh"; . "$T/prelude-sh.sh"; . "$0"' "$T/mod/post-fs-data.sh"
+called "post-fs-data: the property is written" "resetprop -n sys.use_fifo_ui 1"
+
+# Android once more
+phone
+expect "soft" "$(ctl soft)" "ok=1"
+sleep 0.5
+called "Android is asked to start again" "am restart"
+logged "soft is logged" "Android is started again"
+
 # ---------------------------------------------------------- kept in RAM
 phone
 echo "cpu io" >"$CG/cgroup.controllers"
@@ -649,6 +764,7 @@ ctl watch keep
 expect "after one second: nine tenths of usage less the unmapped file cache" "$(cat "$CG/dejank-ui/memory.min")" "615150K"
 S=$(ctl status)
 has "the floor is shown" "$S" "ui_min_kb=615150"
+has "and called a floor" "$S" "ui_rule=floor"
 has "next to what the group holds" "$S" "ui_kb=781250"
 echo 900000000 >"$CG/dejank-ui/memory.current"
 echo "1003.00 900.00" >"$PROC/uptime"
@@ -832,6 +948,8 @@ S=$(ctl status)
 has "heap: the floor is shown" "$S" "server_min_kb=615150"
 has "heap: what System UI holds is shown" "$S" "ui_kb=1953125"
 has "heap: and its heap as what is kept" "$S" "ui_min_kb=390625"
+has "heap: the status says which rule a process has" "$S" "ui_rule=heap"
+has "heap: for the one with a floor too" "$S" "server_rule=floor"
 # an update from the build that kept both entire
 echo max >"$CG/dejank-ui/memory.min"
 echo max >"$RUN/raw.ui"
@@ -1009,6 +1127,7 @@ has "anything but 0 or 1 is ignored" "$S" "reserve=1"
 has "a value that is a command is ignored" "$S" "ui=1"
 has "a saved 1 is read" "$S" "server=1"
 has "a missing key keeps its default" "$S" "home=1"
+has "a key that is not there is off where off is the default" "$S" "fifo=0"
 [ ! -e "$T/executed" ] && ok || bad "something in the settings file was executed"
 expect "unknown switch" "$(ctl set blur 1)" "error=name"
 expect "unknown value" "$(ctl set gpu 2)" "error=value"
