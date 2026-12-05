@@ -51,8 +51,8 @@
     <plurals name="kept_items">
         <item quantity="other">常驻，%d 项</item>
     </plurals>
-    <string name="kept_heap">堆 %1$s</string>
-    <string name="kept_floor">保底 %1$s</string>
+    <string name="kept_heap">堆</string>
+    <string name="kept_floor">保底</string>
     <string name="keep_about">系统界面和桌面的堆内存不被换出；system_server 保留保底内存。</string>
     <string name="keep_na_official">当前系统已内置此功能</string>
     <string name="keep_na_controller">当前内核不支持</string>

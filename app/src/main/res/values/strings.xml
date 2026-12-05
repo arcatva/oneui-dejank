@@ -58,8 +58,8 @@
         <item quantity="one">kept in RAM, %d item</item>
         <item quantity="other">kept in RAM, %d items</item>
     </plurals>
-    <string name="kept_heap">Heap %1$s</string>
-    <string name="kept_floor">Floor %1$s</string>
+    <string name="kept_heap">Heap</string>
+    <string name="kept_floor">Floor</string>
     <string name="keep_about">System UI and the home app keep their heap out of swap. system_server keeps a memory floor.</string>
     <string name="keep_na_official">Built into this version of Android</string>
     <string name="keep_na_controller">Not supported by this kernel</string>

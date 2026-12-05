@@ -261,27 +261,30 @@ data class Status(
     private fun noBuild(): Line =
         if (gpuSeries.isEmpty()) lineOf(R.string.gpu_na_kernel) else lineOf(R.string.gpu_na_series, gpuSeries)
 
-    /**
-     * Next to a process's switch: how much of it is kept and by which rule, or
-     * what it waits for. Null when there is nothing to say.
-     */
+    /** Next to a process's switch: how much of it is kept, or what it waits for. Null when there is nothing to say. */
     fun value(keep: Keep): Line? {
         val k = kept(keep)
         return when (k.state) {
-            KeepState.ON -> k.keptKb?.let {
-                when {
-                    // still settling: everything is kept, by no rule yet
-                    k.minKb == null -> lineOf(R.string.plain, size(it))
-                    k.rule == "heap" -> lineOf(R.string.kept_heap, size(it))
-                    k.rule == "floor" -> lineOf(R.string.kept_floor, size(it))
-                    else -> lineOf(R.string.plain, size(it))
-                }
-            }
+            KeepState.ON -> k.keptKb?.let { lineOf(R.string.plain, size(it)) }
             KeepState.WAIT -> lineOf(R.string.kept_wait)
             KeepState.NONE -> lineOf(R.string.kept_none)
             // why is said once, above the switches
             KeepState.NA -> null
             KeepState.OFF -> if (k.wanted) lineOf(R.string.not_applied) else null
+        }
+    }
+
+    /**
+     * Over that number: what it is, a heap or a floor. Null while the process
+     * settles and everything is kept, and where the module does not say.
+     */
+    fun rule(keep: Keep): Line? {
+        val k = kept(keep)
+        if (k.state != KeepState.ON || k.minKb == null) return null
+        return when (k.rule) {
+            "heap" -> lineOf(R.string.kept_heap)
+            "floor" -> lineOf(R.string.kept_floor)
+            else -> null
         }
     }
 

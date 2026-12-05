@@ -485,6 +485,7 @@ private fun KeepGroup(
                 title = stringResource(keep.title),
                 summary = stringResource(keep.role),
                 value = status.value(keep)?.text(),
+                valueLabel = status.rule(keep)?.text(),
                 valueColor = status.tone(keep).color(),
                 checked = usable && kept.wanted,
                 enabled = usable && !busy,
@@ -501,7 +502,11 @@ private fun KeepGroup(
     }
 }
 
-/** One switch: its name, one line under it, and at most a number or a word beside it. */
+/**
+ * One switch: its name, one line under it, and at most a number or a word
+ * beside it. [valueLabel] says in a word what the number is and stands over
+ * it, so that the two together are no wider than the number.
+ */
 @Composable
 internal fun SwitchRow(
     title: String,
@@ -512,6 +517,7 @@ internal fun SwitchRow(
     shapes: ListItemShapes,
     summaryColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     value: String? = null,
+    valueLabel: String? = null,
     valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val supporting: (@Composable () -> Unit)? =
@@ -528,7 +534,18 @@ internal fun SwitchRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // tight on purpose: on a narrow cover screen with large text the name needs the room
                 if (value != null) {
-                    Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor, maxLines = 1, softWrap = false)
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (valueLabel != null) {
+                            Text(
+                                valueLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor, maxLines = 1, softWrap = false)
+                    }
                     Spacer(Modifier.width(8.dp))
                 }
                 Switch(checked = checked, onCheckedChange = onToggle, enabled = enabled)

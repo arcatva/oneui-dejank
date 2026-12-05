@@ -103,9 +103,11 @@ class ModelTest {
         assertEquals(1357824L, s.keptKb)
         assertEquals(2, s.keptCount)
         assertEquals(lineOf(R.string.plain, "1.3 GB"), s.short(Group.KEEP))
-        assertEquals(lineOf(R.string.kept_heap, "780 MB"), s.value(Keep.UI))
+        assertEquals(lineOf(R.string.plain, "780 MB"), s.value(Keep.UI))
+        assertEquals(lineOf(R.string.kept_heap), s.rule(Keep.UI))
         assertEquals(Tone.GOOD, s.tone(Keep.UI))
         assertNull(s.value(Keep.SERVER))
+        assertNull(s.rule(Keep.SERVER))
         assertEquals(Tone.IDLE, s.tone(Keep.SERVER))
         // real-time threads are off unless someone switches them on
         assertEquals(lineOf(R.string.off), s.short(Group.THREAD))
@@ -115,11 +117,15 @@ class ModelTest {
     @Test
     fun `a process says by which rule it is kept`() {
         val s = status("server" to "1", "server_state" to "on", "server_kb" to "231424", "server_min_kb" to "150528")
-        assertEquals(lineOf(R.string.kept_heap, "546 MB"), s.value(Keep.HOME))
-        assertEquals(lineOf(R.string.kept_floor, "147 MB"), s.value(Keep.SERVER))
+        assertEquals(lineOf(R.string.plain, "546 MB"), s.value(Keep.HOME))
+        assertEquals(lineOf(R.string.kept_heap), s.rule(Keep.HOME))
+        assertEquals(lineOf(R.string.plain, "147 MB"), s.value(Keep.SERVER))
+        assertEquals(lineOf(R.string.kept_floor), s.rule(Keep.SERVER))
         assertEquals(3, s.count(Group.KEEP))
         // a module that does not say which: the number alone
-        assertEquals(lineOf(R.string.plain, "780 MB"), status("ui_rule" to "").value(Keep.UI))
+        val silent = status("ui_rule" to "")
+        assertEquals(lineOf(R.string.plain, "780 MB"), silent.value(Keep.UI))
+        assertNull(silent.rule(Keep.UI))
     }
 
     @Test
@@ -164,6 +170,8 @@ class ModelTest {
     fun `a process that has only just arrived is kept whole`() {
         val s = status("ui_min_kb" to "max", "ui_rule" to "floor")
         assertEquals(lineOf(R.string.plain, "841 MB"), s.value(Keep.UI))
+        // by no rule yet
+        assertNull(s.rule(Keep.UI))
         assertEquals(861184L + 559104L, s.keptKb)
         val waiting = status("home_state" to "wait", "home_kb" to "", "home_min_kb" to "max")
         assertEquals(lineOf(R.string.kept_wait), waiting.value(Keep.HOME))
