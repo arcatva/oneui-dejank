@@ -213,6 +213,11 @@ class ScreenshotTest {
     fun allocDetailRefused() =
         shoot("alloc_detail_refused", ready("gpu_state" to "err", "gpu_why" to "insmod", "gpu_was" to ""), open = Group.ALLOC)
 
+    /** Unfolded, with a restart due: it is asked for once, on the left. */
+    @Test
+    @Config(qualifiers = "w880dp-h1100dp-night-xhdpi")
+    fun unfoldedRestart() = shoot("unfolded_restart", ready(*restart), open = Group.THREAD)
+
     /** An unfolded Fold: the list and one group's switches side by side. */
     @Test
     @Config(qualifiers = "w880dp-h1100dp-night-xhdpi")

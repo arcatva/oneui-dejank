@@ -168,7 +168,7 @@ fun ReadyScreen(
                         Modifier.padding(horizontal = 8.dp),
                         style = MaterialTheme.typography.titleLarge,
                     )
-                    Detail(shown, status, busy, ask, actions)
+                    Detail(shown, status, busy, ask, actions, alone = false)
                 }
             }
         } else {
@@ -183,7 +183,7 @@ fun ReadyScreen(
                 if (open == null) {
                     Home(status, busy, theme, null, onOpen, ask, actions, appVersion)
                 } else {
-                    Detail(open, status, busy, ask, actions)
+                    Detail(open, status, busy, ask, actions, alone = true)
                 }
             }
         }
@@ -208,6 +208,21 @@ fun ReadyScreen(
 }
 
 // ------------------------------------------------------------------ first screen
+
+/**
+ * Android has to start again for the real-time threads: said on the first
+ * screen, where it is seen after applying, and with the switch itself.
+ */
+@Composable
+private fun RestartBanner(busy: Boolean, ask: (Int, () -> Unit) -> Unit, actions: Actions) {
+    Banner(
+        title = stringResource(R.string.soft_title),
+        text = stringResource(R.string.soft_text),
+        button = stringResource(R.string.restart),
+        busy = busy,
+        onClick = { ask(R.string.soft_text, actions.soft) },
+    )
+}
 
 /** [selected] is the group whose switches are beside the list on a wide screen; null where the list is alone. */
 @Composable
@@ -236,6 +251,8 @@ private fun ColumnScope.Home(
             busy = busy,
             onClick = { if (status.applyRestarts) ask(R.string.restart_text, actions.apply) else actions.apply() },
         )
+    } else if (status.needsRestart) {
+        RestartBanner(busy, ask, actions)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -351,6 +368,7 @@ internal fun GroupRow(
 
 // ------------------------------------------------------------------ one group
 
+/** [alone]: the first screen is not beside this one, so what it would say is said here. */
 @Composable
 private fun ColumnScope.Detail(
     group: Group,
@@ -358,9 +376,10 @@ private fun ColumnScope.Detail(
     busy: Boolean,
     ask: (Int, () -> Unit) -> Unit,
     actions: Actions,
+    alone: Boolean,
 ) {
     when (group) {
-        Group.THREAD -> ThreadDetail(status, busy, ask, actions)
+        Group.THREAD -> ThreadDetail(status, busy, ask, actions, alone)
         Group.KEEP -> KeepDetail(status, busy, ask, actions)
         Group.ALLOC -> AllocDetail(status, busy, actions)
     }
@@ -368,18 +387,16 @@ private fun ColumnScope.Detail(
 
 /** One sentence, the switch, and the way to start Android again while it waits for that. */
 @Composable
-private fun ColumnScope.ThreadDetail(status: Status, busy: Boolean, ask: (Int, () -> Unit) -> Unit, actions: Actions) {
+private fun ColumnScope.ThreadDetail(
+    status: Status,
+    busy: Boolean,
+    ask: (Int, () -> Unit) -> Unit,
+    actions: Actions,
+    alone: Boolean,
+) {
     Hint(stringResource(Group.THREAD.about), Modifier.padding(horizontal = 8.dp))
     FixRows(Group.THREAD.fixes, status, busy, actions)
-    if (status.needsRestart) {
-        Banner(
-            title = stringResource(R.string.soft_title),
-            text = stringResource(R.string.soft_text),
-            button = stringResource(R.string.restart),
-            busy = busy,
-            onClick = { ask(R.string.soft_text, actions.soft) },
-        )
-    }
+    if (alone && status.needsRestart) RestartBanner(busy, ask, actions)
     Hint(stringResource(R.string.fifo_note), Modifier.padding(horizontal = 8.dp))
 }
 
