@@ -1,7 +1,7 @@
 id=oneui-dejank
 name=One UI Dejank
-version=v0.2.0-beta15
-versionCode=17
+version=v0.2.0-beta16
+versionCode=18
 author=arcatva
-description=Fixes for animation stutter on One UI (Snapdragon): GPU memory without waiting, a larger free-memory reserve, the processes that draw every frame kept in RAM, and real-time scheduling for the app in front. The switches are in the Dejank app.
+description=Fixes for animation stutter on One UI (Snapdragon): real-time threads for the system's animations, the processes that draw them kept in RAM, and GPU memory without waiting. The switches are in the Dejank app.
 updateJson=https://raw.githubusercontent.com/arcatva/oneui-dejank/main/update.json

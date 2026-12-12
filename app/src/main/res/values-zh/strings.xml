@@ -9,7 +9,7 @@
     <string name="group_thread">界面线程</string>
     <string name="group_keep">常驻内存</string>
     <string name="group_alloc">内存分配</string>
-    <string name="thread_promise">前台应用不排队等 CPU</string>
+    <string name="thread_promise">系统动画不排队等 CPU</string>
     <string name="keep_promise">界面进程的内存不被换出</string>
     <string name="alloc_promise">分配内存时不等待回收</string>
     <plurals name="switches_on">
@@ -24,9 +24,15 @@
     <string name="failed">启用失败</string>
     <string name="built_in">系统已内置</string>
 
-    <string name="fifo_title">实时调度</string>
-    <string name="thread_about">前台应用的主线程和渲染线程改用实时调度，不必与后台线程排队等待 CPU。</string>
-    <string name="fifo_note">Android 内置开关，默认关闭。对所有前台应用生效，可能增加耗电。</string>
+    <string name="rt_title">实时调度</string>
+    <string name="rt_role">桌面、系统界面、system_server</string>
+    <plurals name="rt_threads">
+        <item quantity="other">%d 个线程为实时级</item>
+    </plurals>
+    <plurals name="rt_back">
+        <item quantity="other">曾被改回普通线程 %d 次，均已重新设置。</item>
+    </plurals>
+    <string name="thread_about">桌面、系统界面和 system_server 绘制动画的线程以实时优先级运行，不必与其他应用排队等待 CPU。</string>
     <string name="soft_title">软重启后生效</string>
     <string name="soft_text">重启时所有应用会关闭。</string>
 
@@ -44,16 +50,12 @@
     <string name="kvmalloc_na_builtin">当前内核已内置</string>
     <string name="kvmalloc_err_reboot">开启后设备重启，已关闭</string>
 
-    <string name="reserve_title">回收水位</string>
-    <string name="reserve_role">空闲内存降至约 3% 时开始后台回收，默认为不足 1%</string>
-    <string name="reserve_na">当前内核不支持</string>
+    <string name="kernel_na">当前内核不支持</string>
 
     <plurals name="kept_items">
         <item quantity="other">常驻，%d 项</item>
     </plurals>
-    <string name="kept_heap">堆</string>
-    <string name="kept_floor">保底</string>
-    <string name="keep_about">系统界面和桌面的堆内存不被换出；system_server 保留保底内存。</string>
+    <string name="keep_about">这些进程的堆内存不会被换出。</string>
     <string name="keep_na_official">当前系统已内置此功能</string>
     <string name="keep_na_controller">当前内核不支持</string>
     <string name="keep_apps">应用</string>
@@ -63,8 +65,6 @@
     <string name="keep_home">桌面</string>
     <string name="keep_home_role">主屏幕与最近任务</string>
     <string name="keep_server_role">窗口管理与输入</string>
-    <string name="keep_gpu">GPU 驱动</string>
-    <string name="shaderc_title">着色器编译器</string>
     <string name="kept_wait">等待启动</string>
     <string name="kept_none">未找到</string>
 

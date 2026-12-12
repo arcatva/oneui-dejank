@@ -3,7 +3,7 @@ package dev.arcatva.dejank
 import java.util.Locale
 
 /** The version of dejank.sh's status output this app understands. */
-const val EXPECTED_API = 7
+const val EXPECTED_API = 8
 
 enum class ThemeChoice(val label: Int) {
     DARK(R.string.theme_dark),
@@ -21,7 +21,7 @@ enum class FixState {
     ON,
     OFF,
 
-    /** Set, and in effect once Android has started again; switched off, at work until then. */
+    /** At work, and fully so once Android has started again. */
     RESTART,
 
     /** Cannot work on this device. */
@@ -58,14 +58,10 @@ fun countOf(id: Int, quantity: Int, vararg args: Any): Line = Line(id, listOf<An
  * by; [role] is the line under its name.
  */
 enum class Fix(val key: String, val title: Int, val role: Int) {
-    /** Android's own switch for the threads that draw the app in front. */
-    FIFO("fifo", R.string.fifo_title, R.string.fifo_role),
+    /** The threads that draw the system's animations as real-time threads. */
+    RT("rt", R.string.rt_title, R.string.rt_role),
     GPU("gpu", R.string.gpu_title, R.string.gpu_role),
     KVMALLOC("kvmalloc", R.string.kvmalloc_title, R.string.kvmalloc_role),
-    RESERVE("reserve", R.string.reserve_title, R.string.reserve_role),
-
-    /** A file of the GPU driver held in RAM. Its switch is on the screen of what is kept. */
-    SHADERC("shaderc", R.string.shaderc_title, R.string.shaderc_role),
 }
 
 /**
@@ -108,15 +104,13 @@ data class Kept(
     val state: KeepState = KeepState.OFF,
     /** What the memory group holds. */
     val kb: Long? = null,
-    /** Its floor, or its heap where it keeps that. Null while the process settles and everything is kept. */
-    val minKb: Long? = null,
-    /** What is kept of it: "heap", none of which is swapped out, or "floor", below which nothing is reclaimed. */
-    val rule: String = "",
+    /** Its heap, which is what is kept: none of it is swapped out. */
+    val heapKb: Long? = null,
 ) {
     val active: Boolean get() = state == KeepState.ON || state == KeepState.WAIT
 
     /** What is kept right now. */
-    val keptKb: Long? get() = minKb ?: kb
+    val keptKb: Long? get() = heapKb ?: kb
 }
 
 /**
@@ -125,17 +119,11 @@ data class Kept(
  * it is for.
  */
 enum class Group(val title: Int, val icon: Int, val promise: Int, val about: Int, val fixes: List<Fix>) {
-    THREAD(R.string.group_thread, R.drawable.ic_thread, R.string.thread_promise, R.string.thread_about, listOf(Fix.FIFO)),
+    THREAD(R.string.group_thread, R.drawable.ic_thread, R.string.thread_promise, R.string.thread_about, listOf(Fix.RT)),
 
-    /** The processes of [Keep], and one fix. */
-    KEEP(R.string.group_keep, R.drawable.ic_keep, R.string.keep_promise, R.string.keep_about, listOf(Fix.SHADERC)),
-    ALLOC(
-        R.string.group_alloc,
-        R.drawable.ic_gpu,
-        R.string.alloc_promise,
-        R.string.alloc_about,
-        listOf(Fix.GPU, Fix.KVMALLOC, Fix.RESERVE),
-    ),
+    /** The processes of [Keep]. */
+    KEEP(R.string.group_keep, R.drawable.ic_keep, R.string.keep_promise, R.string.keep_about, emptyList()),
+    ALLOC(R.string.group_alloc, R.drawable.ic_gpu, R.string.alloc_promise, R.string.alloc_about, listOf(Fix.GPU, Fix.KVMALLOC)),
 }
 
 /** What `dejank.sh status` reported. */
@@ -154,10 +142,11 @@ data class Status(
     val kvmallocWhy: String = "",
     /** Why nothing can be kept in RAM here: "official" (Android does it itself), "controller", or empty. */
     val keepWhy: String = "",
-    /** Why the shader compiler cannot be held: "file" (no such library here), "build", "start", or empty. */
-    val shadercWhy: String = "",
-    /** What is held of it. */
-    val shadercKb: Long? = null,
+    /** The threads that draw, as found in their processes, and how many of them are real-time. */
+    val rtFound: Int = 0,
+    val rtNow: Int = 0,
+    /** How often in this boot something else set one of them back to an ordinary thread. */
+    val rtBack: Int = 0,
     val kept: Map<Keep, Kept> = emptyMap(),
 ) {
     fun wanted(fix: Fix): Boolean = wanted[fix] == true
@@ -175,25 +164,23 @@ data class Status(
 
     val anyPending: Boolean get() = !paused && (Fix.entries.any { pending(it) } || keepPending)
 
-    /** Android has to start again before the real-time threads are as their switch says. */
-    val needsRestart: Boolean get() = !paused && state(Fix.FIFO) == FixState.RESTART
+    /**
+     * Android runs with its own switch for real-time threads on, which sets an
+     * app back as it leaves the front: it has to start again.
+     */
+    val needsRestart: Boolean get() = !paused && state(Fix.RT) == FixState.RESTART
 
-    /** At work right now. One that waits for a restart is at work only if it was switched off. */
+    /** At work right now. */
     fun active(fix: Fix): Boolean = when (state(fix)) {
-        FixState.ON -> true
-        FixState.RESTART -> !wanted(fix)
+        FixState.ON, FixState.RESTART -> true
         FixState.OFF, FixState.NA, FixState.ERR -> false
     }
-
-    private val shadercOn: Boolean get() = state(Fix.SHADERC) == FixState.ON
 
     /** Applying would restart System UI or the home app. */
     val applyRestarts: Boolean get() = Keep.entries.any { it.restarts && pending(it) }
 
-    /** Everything that is kept in RAM right now: the processes and the shader compiler. */
-    val keptKb: Long
-        get() = Keep.entries.sumOf { k -> kept(k).let { if (it.active) it.keptKb ?: 0L else 0L } } +
-            (if (shadercOn) shadercKb ?: 0L else 0L)
+    /** Everything that is kept in RAM right now. */
+    val keptKb: Long get() = Keep.entries.sumOf { k -> kept(k).let { if (it.active) it.keptKb ?: 0L else 0L } }
 
     /** How many processes are kept. */
     val keptCount: Int get() = Keep.entries.count { kept(it).active }
@@ -237,8 +224,7 @@ data class Status(
             },
         )
         FixState.NA -> when (fix) {
-            Fix.FIFO -> lineOf(R.string.not_supported)
-            Fix.RESERVE -> lineOf(R.string.reserve_na)
+            Fix.RT -> lineOf(R.string.not_supported)
             Fix.GPU -> when (gpuWhy) {
                 "driver" -> lineOf(R.string.gpu_na_driver)
                 "setting" -> lineOf(R.string.gpu_na_setting)
@@ -246,16 +232,18 @@ data class Status(
             }
             Fix.KVMALLOC -> when (kvmallocWhy) {
                 "builtin" -> lineOf(R.string.kvmalloc_na_builtin)
-                "hook" -> lineOf(R.string.reserve_na)
+                "hook" -> lineOf(R.string.kernel_na)
                 else -> noBuild()
             }
-            Fix.SHADERC -> lineOf(if (shadercWhy == "file") R.string.kept_none else R.string.not_supported)
         }
     }
 
-    /** Beside the switch of the shader compiler: what is held of it, or why nothing is. */
-    fun shadercValue(): Line? =
-        if (shadercOn) shadercKb?.let { lineOf(R.string.plain, size(it)) } else note(Fix.SHADERC)
+    /** Under the switch of the real-time threads while they are at work: how many are real-time. */
+    fun rtSummary(): Line? =
+        if (active(Fix.RT) && rtFound > 0) countOf(R.plurals.rt_threads, rtNow) else null
+
+    /** That something set them back, and they were set again. Null when nothing did. */
+    fun rtBackNote(): Line? = if (rtBack > 0) countOf(R.plurals.rt_back, rtBack) else null
 
     /** There is no kernel module for this phone's kernel. */
     private fun noBuild(): Line =
@@ -274,20 +262,6 @@ data class Status(
         }
     }
 
-    /**
-     * Over that number: what it is, a heap or a floor. Null while the process
-     * settles and everything is kept, and where the module does not say.
-     */
-    fun rule(keep: Keep): Line? {
-        val k = kept(keep)
-        if (k.state != KeepState.ON || k.minKb == null) return null
-        return when (k.rule) {
-            "heap" -> lineOf(R.string.kept_heap)
-            "floor" -> lineOf(R.string.kept_floor)
-            else -> null
-        }
-    }
-
     /** Why nothing can be kept in RAM on this phone. */
     fun keepReason(): Line =
         lineOf(if (keepWhy == "official") R.string.keep_na_official else R.string.keep_na_controller)
@@ -302,11 +276,10 @@ data class Status(
 
     /** What the first screen says beside a group: a word, how much is kept, or how many switches are on. */
     fun short(group: Group): Line = when (group) {
-        Group.THREAD -> short(Fix.FIFO)
+        Group.THREAD -> short(Fix.RT)
         Group.KEEP -> when {
             count(group) > 0 -> lineOf(R.string.plain, size(keptKb))
-            failed(group) -> lineOf(R.string.failed)
-            pending(Fix.SHADERC) || keepPending -> lineOf(R.string.not_applied)
+            keepPending -> lineOf(R.string.not_applied)
             keepWhy == "official" -> lineOf(R.string.built_in)
             keepWhy.isNotEmpty() -> lineOf(R.string.not_supported)
             else -> lineOf(R.string.off)
@@ -320,11 +293,10 @@ data class Status(
     }
 
     fun tone(group: Group): Tone = when (group) {
-        Group.THREAD -> tone(Fix.FIFO)
+        Group.THREAD -> tone(Fix.RT)
         Group.KEEP -> when {
             count(group) > 0 -> Tone.GOOD
-            failed(group) -> Tone.BAD
-            pending(Fix.SHADERC) || keepPending -> Tone.WAITING
+            keepPending -> Tone.WAITING
             else -> Tone.IDLE
         }
         Group.ALLOC -> when {
@@ -361,16 +333,15 @@ fun parseStatus(text: String): Status? {
         gpuSeries = map["gpu_series"].orEmpty(),
         kvmallocWhy = map["kvmalloc_why"].orEmpty(),
         keepWhy = map["keep_why"].orEmpty(),
-        shadercWhy = map["shaderc_why"].orEmpty(),
-        shadercKb = map["shaderc_kb"]?.toLongOrNull(),
+        rtFound = map["rt_found"]?.toIntOrNull() ?: 0,
+        rtNow = map["rt_now"]?.toIntOrNull() ?: 0,
+        rtBack = map["rt_back"]?.toIntOrNull() ?: 0,
         kept = Keep.entries.associateWith { keep ->
             Kept(
                 wanted = map[keep.key] == "1",
                 state = KeepState.parse(map[keep.key + "_state"]),
                 kb = map[keep.key + "_kb"]?.toLongOrNull(),
-                // "max" while the process settles: no floor yet, everything is kept
-                minKb = map[keep.key + "_min_kb"]?.toLongOrNull(),
-                rule = map[keep.key + "_rule"].orEmpty(),
+                heapKb = map[keep.key + "_heap_kb"]?.toLongOrNull(),
             )
         },
     )

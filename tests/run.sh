@@ -9,11 +9,6 @@ trap 'rm -rf "$T"' EXIT
 
 export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
 export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 SOFT_AFTER=0 FREE= BACK= REVIVE=0 T
-export SC_FILES=$T/vendor/libllvm-qgl.so
-# The floors are tried on System UI and the home app, where two of them meet
-# the cap. On the phone these two keep their heap; that has its own cases.
-export HEAP=
-LIB=$SC_FILES
 KO=$T/mod/kmod/kgsl_nowait-android16-6.12.ko
 KVKO=$T/mod/kmod/kvmalloc_nowait-android16-6.12.ko
 HOOK="ffffffc008123450 T __traceiter_android_vh_adjust_kvmalloc_flags"
@@ -27,26 +22,31 @@ phone() {
         rm -rf "$T/mod" "$DATA" "$RUN" "$PROC" "$VM" "$SYSMOD" "$CG" "$T/bin" "$T/pids" "$T/calls"
     }
     rm -rf "$T/vendor" "$T/props"
-    rm -f "$T/dumpsys.out" "$T/insmod.fail" "$T/hold.fail"
+    rm -f "$T/dumpsys.out" "$T/insmod.fail" "$T/rt.fail"
     mkdir -p "$T/mod/bin" "$T/vendor" "$T/mod/kmod" "$PROC/sys/kernel/random" "$VM" "$SYSMOD/msm_kgsl" "$CG/apps/uid_10056/pid_100" "$T/bin" "$T/pids"
     cp "$SRC"/*.sh "$SRC"/module.prop "$T/mod/"
     : >"$KO"
     : >"$KVKO"
-    : >"$LIB"
-    # the program that holds a file: here it leaves a process behind that is none
-    cat >"$T/mod/bin/hold" <<'HOLD'
+    # the program that sets threads real-time: here it writes the policy into
+    # their stat lines
+    cat >"$T/mod/bin/rt" <<'RT'
 #!/bin/sh
-echo "hold $*" >>"$T/calls"
-if [ -f "$T/hold.fail" ]; then
-    echo "hold: $2: mlock: Cannot allocate memory" >&2
+echo "rt $*" >>"$T/calls"
+if [ -f "$T/rt.fail" ]; then
+    echo "rt: $2: Operation not permitted" >&2
     exit 1
 fi
-/bin/mkdir -p "$PROC/4242"
-echo "$0" >"$PROC/4242/cmdline"
-printf '%s\n' "Name:	hold" "VmLck:	   23120 kB" >"$PROC/4242/status"
-echo 4242 >"$1"
-HOLD
-    chmod +x "$T/mod/bin/hold"
+w=$1
+shift
+case $w in on) v=1 ;; *) v=0 ;; esac
+for t in "$@"; do
+    for f in "$PROC"/*/task/"$t"/stat; do
+        [ -f "$f" ] && "$T/bin/policy" "$f" "$v"
+    done
+done
+exit 0
+RT
+    chmod +x "$T/mod/bin/rt"
     : >"$T/calls"
     echo "6.12.58-android16-6-abc-4k" >"$T/uname"
     echo 2 >"$T/kgsl.value"
@@ -115,6 +115,10 @@ for pid in "$@"; do
         /bin/mkdir -p "$PROC/$new"
         echo "$new (app) S 1 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99990 0 0" >"$PROC/$new/stat"
         echo "0::/apps/uid_10056/pid_$new" >"$PROC/$new/cgroup"
+        /bin/mkdir -p "$PROC/$new/task/$new"
+        echo app >"$PROC/$new/task/$new/comm"
+        echo "$new (app) S" >"$PROC/$new/task/$new/stat"
+        "$T/bin/policy" "$PROC/$new/task/$new/stat" 0
     done
 done
 EOF
@@ -171,6 +175,13 @@ EOF
 #!/bin/sh
 echo "am $*" >>"$T/calls"
 EOF
+    # policy <stat file> <0|1>: a thread's stat line with that policy (field 41)
+    cat >"$T/bin/policy" <<'EOF'
+#!/bin/sh
+read -r l <"$1"
+head=${l%%) *}
+echo "$head) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 $2 0 0" >"$1"
+EOF
     printf '#!/bin/sh\nexit 0\n' >"$T/bin/sync"
     printf '#!/bin/sh\ncat "$T/dumpsys.out" 2>/dev/null\nexit 0\n' >"$T/bin/dumpsys"
     # the process list: pid and name
@@ -187,7 +198,7 @@ EOF
     # so the stand-ins are also given to the script as functions
     for f in "$T"/bin/*; do
         n=${f##*/}
-        case $n in kill9 | gone) ;; *) echo "$n() { \"$f\" \"\$@\"; }" ;; esac
+        case $n in kill9 | gone | policy) ;; *) echo "$n() { \"$f\" \"\$@\"; }" ;; esac
     done >"$T/prelude.sh"
 }
 
@@ -199,6 +210,32 @@ app() {
     mkdir -p "$PROC/$2"
     echo "$2 (app) S 1 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 $3 0 0" >"$PROC/$2/stat"
     echo "0::/apps/uid_10056/pid_$2" >"$PROC/$2/cgroup"
+    thread "$2" "$2" app
+}
+
+# thread <pid> <tid> <name> [policy]: a thread of that process
+thread() {
+    mkdir -p "$PROC/$1/task/$2"
+    echo "$3" >"$PROC/$1/task/$2/comm"
+    echo "$2 ($3) S" >"$PROC/$1/task/$2/stat"
+    "$T/bin/policy" "$PROC/$1/task/$2/stat" "${4:-0}"
+}
+
+# native <name> <pid>: a system process that has run since boot, in Android's own group
+native() {
+    app "$1" "$2" 300
+    mkdir -p "$CG/system/uid_1000/pid_$2"
+    : >"$CG/system/uid_1000/pid_$2/cgroup.procs"
+    echo "0::/system/uid_1000/pid_$2" >"$PROC/$2/cgroup"
+}
+
+# policy_of <pid> <tid>
+policy_of() {
+    l=$(cat "$PROC/$1/task/$2/stat")
+    l=${l##*) }
+    # shellcheck disable=SC2086
+    set -- $l
+    echo "${39}"
 }
 
 ctl() {
@@ -226,19 +263,17 @@ logged() { if grep -q -- "$2" "$DATA/log" 2>/dev/null; then ok; else bad "$1 -> 
 # ---------------------------------------------------------- a fresh phone
 phone
 S=$(ctl status)
-has "api" "$S" "api=7"
+has "api" "$S" "api=8"
 has "version" "$S" "version=$(sed -n 's/^version=//p' "$SRC/module.prop")"
 has "build" "$S" "build=$(sed -n 's/^versionCode=//p' "$SRC/module.prop")"
 has "everything is wanted by default" "$S" "gpu=1"
-has "reserve wanted" "$S" "reserve=1"
+has "real-time threads too" "$S" "rt=1"
 has "the hook into kvmalloc is not" "$S" "kvmalloc=0"
 has "and is off" "$S" "kvmalloc_state=off"
 has "gpu not applied yet" "$S" "gpu_state=off"
-has "reserve not applied yet" "$S" "reserve_state=off"
-has "reserve shows the phone's value" "$S" "reserve_now=73"
+has "real-time threads not applied yet" "$S" "rt_state=off"
 has "not paused" "$S" "paused=0"
-has "real-time threads are not wanted" "$S" "fifo=0"
-has "and off" "$S" "fifo_state=off"
+if printf '%s\n' "$S" | grep -q '^reserve\|^shaderc\|^fifo\|_min_kb\|keep_cap'; then bad "a switch that is gone is still reported"; else ok; fi
 [ ! -e "$DATA/conf" ] && ok || bad "status saves nothing"
 
 # ---------------------------------------------------------- gpu
@@ -519,200 +554,160 @@ expect "apply at boot" "$(ctl apply boot)" "ok=1"
 called "loads the hook when it is wanted" "insmod $KVKO"
 has "and it is on" "$(ctl status)" "kvmalloc_state=on"
 
-# ---------------------------------------------------------- reserve
+# ---------------------------------------------------------- what the version before did
+# a raised watermark, the program that held the shader compiler, the notes of the floors
 phone
-expect "reserve on" "$(ctl set reserve 1)" "ok=1"
-expect "the value is written" "$(cat "$VM/watermark_scale_factor")" "300"
-S=$(ctl status)
-has "reserve is on" "$S" "reserve_state=on"
-has "now" "$S" "reserve_now=300"
-has "the phone's own value is kept" "$S" "reserve_stock=73"
-logged "reserve is logged" "reserve: on, 73 -> 300"
-expect "reserve off" "$(ctl set reserve 0)" "ok=1"
-expect "the phone's own value is back" "$(cat "$VM/watermark_scale_factor")" "73"
-has "reserve is off" "$(ctl status)" "reserve_state=off"
+mkdir -p "$RUN" "$PROC/4242"
+echo 300 >"$VM/watermark_scale_factor" && echo 73 >"$RUN/reserve.stock"
+printf '/data/adb/modules/oneui-dejank/bin/hold\0/dev/.oneui-dejank/shaderc.pid\0' >"$PROC/4242/cmdline"
+echo 4242 >"$RUN/shaderc.pid" && : >"$RUN/shaderc.on"
+echo 1000 >"$RUN/floor.start" && echo 500000 >"$RUN/raw.server"
+ctl takeover
+expect "the watermark is the phone's own again" "$(cat "$VM/watermark_scale_factor")" "73"
+called "the program that held the file is ended" "kill 4242"
+for f in reserve.stock shaderc.pid shaderc.on floor.start raw.server; do
+    [ ! -e "$RUN/$f" ] && ok || bad "the note $f is left"
+done
+logged "that is logged" "reserve: retired, back to 73"
+logged "and this" "shaderc: retired, the file is let go"
+# a process under that number that is something else is left alone
+phone
+mkdir -p "$RUN" "$PROC/4242"
+printf 'sleep\0''20\0' >"$PROC/4242/cmdline" && echo 4242 >"$RUN/shaderc.pid"
+expect "apply undoes it as well" "$(ctl apply)" "ok=1"
+not_called "but kills nothing that is not the program" "kill 4242"
+expect "and leaves a watermark it did not raise" "$(cat "$VM/watermark_scale_factor")" "73"
+expect "their switches are gone" "$(ctl set reserve 1)" "error=name"
+expect "all of them" "$(ctl set shaderc 1)" "error=name"
+expect "Android's own too" "$(ctl set fifo 1)" "error=name"
 
-phone
-echo 400 >"$VM/watermark_scale_factor"
-expect "a phone that already keeps more" "$(ctl set reserve 1)" "ok=1"
-expect "is left alone" "$(cat "$VM/watermark_scale_factor")" "400"
-ctl set reserve 0 >/dev/null
-expect "also when switched off" "$(cat "$VM/watermark_scale_factor")" "400"
-
-phone
-rm "$VM/watermark_scale_factor"
-has "no such setting" "$(ctl status)" "reserve_state=na"
-expect "cannot be switched on" "$(ctl set reserve 1)" "error=failed"
-
-# ---------------------------------------------------------- the shader compiler
-phone
+# ---------------------------------------------------------- real-time threads
+# system_server 50 and three of its threads that draw, one that does not;
+# System UI and the home app with their render threads
+rt_phone() {
+    phone
+    native system_server 50
+    thread 50 51 android.anim
+    thread 50 52 android.ui
+    thread 50 53 android.display
+    thread 50 54 binder:50_1
+    app com.android.systemui 100 5000
+    thread 100 105 RenderThread
+    app com.example.home 200 6000
+    thread 200 205 RenderThread
+    thread 200 206 hwuiTask1
+    mkdir -p "$DATA" && echo "com.example.home" >"$DATA/home"
+}
+rt_phone
+expect "on" "$(ctl set rt 1)" "ok=1"
+called "System UI: its main thread and its render thread" "rt on 100 105"
+called "the home app: the same" "rt on 200 205"
+called "system_server: the three that drive window animations" "rt on 51 52 53"
+expect "they are real-time" "$(policy_of 50 53)$(policy_of 100 100)$(policy_of 200 205)" "111"
+expect "the others are not" "$(policy_of 50 54)$(policy_of 200 206)" "00"
 S=$(ctl status)
-has "the shader compiler is not wanted by default" "$S" "shaderc=0"
-has "and is off" "$S" "shaderc_state=off"
-has "nothing is held" "$S" "shaderc_kb="
-expect "on" "$(ctl set shaderc 1)" "ok=1"
-called "the program gets its pid file and the library" "hold $RUN/shaderc.pid $LIB"
-S=$(ctl status)
-has "it is on" "$S" "shaderc_state=on"
-has "what is held" "$S" "shaderc_kb=23120"
-has "the switch is remembered" "$S" "shaderc=1"
-expect "the switch is saved" "$(grep '^SHADERC=' "$DATA/conf")" "SHADERC=1"
-logged "on is logged with what is held" "shaderc: on, 23120 kB held"
+has "on" "$S" "rt_state=on"
+has "seven found" "$S" "rt_found=7"
+has "seven real-time" "$S" "rt_now=7"
+has "none set back" "$S" "rt_back=0"
+expect "saved" "$(grep '^RT=' "$DATA/conf")" "RT=1"
+logged "logged" "rt: on, 7 of 7 threads"
+not_called "Android's own switch is left alone when it is off" "setprop"
+
+# something sets one back: the watcher sets it again and counts it
+"$T/bin/policy" "$PROC/100/task/105/stat" 0
 : >"$T/calls"
-expect "on again" "$(ctl set shaderc 1)" "ok=1"
-not_called "what is held is not held twice" "hold"
-
-# the program is gone
-rm -rf "$PROC/4242"
-has "gone, it shows as off" "$(ctl status)" "shaderc_state=off"
-not_called "a look that may not start anything starts nothing" "hold"
-S=$(REVIVE=1 ctl status)
-called "whoever looks next starts it again" "hold $RUN/shaderc.pid $LIB"
-has "and it is on again" "$S" "shaderc_state=on"
-logged "that is logged" "shaderc: the program was gone, started again"
-
-expect "off" "$(ctl set shaderc 0)" "ok=1"
-called "the program is ended" "kill 4242"
-has "it is off" "$(ctl status)" "shaderc_state=off"
-[ ! -e "$RUN/shaderc.pid" ] && ok || bad "the pid file is left"
-expect "off is saved" "$(grep '^SHADERC=' "$DATA/conf")" "SHADERC=0"
-logged "off is logged" "shaderc: off"
-rm -rf "$PROC/4242"
+ctl watch keep
+called "set again" "rt on 105"
+has "counted" "$(ctl status)" "rt_back=1"
+logged "logged once" "rt: threads were set back to ordinary ones, set again"
 : >"$T/calls"
-REVIVE=1 ctl status >/dev/null
-not_called "one that was switched off is not started again" "hold"
+ctl watch keep
+not_called "what is real-time is left alone" "rt"
 
-# it does not get to hold the file
-phone
-: >"$T/hold.fail"
-expect "cannot be switched on" "$(ctl set shaderc 1)" "error=failed"
-S=$(ctl status)
-has "an error" "$S" "shaderc_state=err"
-has "says why" "$S" "shaderc_why=start"
-logged "with what the program said" "shaderc: not held: hold: .*mlock: Cannot allocate memory"
+# a process that starts again: its threads are found anew
+app com.android.systemui 110 90000
+thread 110 115 RenderThread
+ctl watch keep
+called "the new System UI" "rt on 110 115"
+logged "logged" "rt ui: real-time, threads 110 115 of 110"
+has "not counted as set back" "$(ctl status)" "rt_back=1"
+# a render thread starts with the first frame
+app com.example.home 300 90000
+ctl watch keep
+called "the new home app: its main thread first" "rt on 300"
+thread 300 305 RenderThread
 : >"$T/calls"
-REVIVE=1 ctl status >/dev/null
-not_called "a look does not try again" "hold"
-rm -f "$T/hold.fail"
-expect "a new try works" "$(ctl set shaderc 1)" "ok=1"
-has "and the error is gone" "$(ctl status)" "shaderc_state=on"
+ctl watch keep
+called "then its render thread" "rt on 305"
+has "seven again" "$(ctl status)" "rt_now=7"
 
-# a phone without that library, and a build without the program
-phone
-rm -f "$LIB"
-S=$(ctl status)
-has "no such library" "$S" "shaderc_state=na"
-has "says why" "$S" "shaderc_why=file"
-expect "cannot be switched on" "$(ctl set shaderc 1)" "error=failed"
-not_called "nothing is started" "hold"
-phone
-rm -f "$T/mod/bin/hold"
-S=$(ctl status)
-has "no program in this build" "$S" "shaderc_state=na"
-has "says why" "$S" "shaderc_why=build"
+# off: back to ordinary threads, only in the processes they were found in
+: >"$T/calls"
+expect "off" "$(ctl set rt 0)" "ok=1"
+called "System UI" "rt off 110 115"
+called "system_server" "rt off 51 52 53"
+expect "ordinary again" "$(policy_of 50 51)$(policy_of 110 115)" "00"
+has "off" "$(ctl status)" "rt_state=off"
+[ ! -e "$RUN/watch.rt" ] && ok || bad "the watcher still looks after them"
+logged "logged" "rt: off"
+rt_phone
+ctl set rt 1 >/dev/null
+app com.example.home 400 99000
+: >"$T/calls"
+ctl set rt 0 >/dev/null
+not_called "a process that has ended takes nothing with it" "rt off 200"
 
-# apply holds it when the switch is on
-phone
-mkdir -p "$DATA"
-echo "SHADERC=1" >"$DATA/conf"
-ctl apply >/dev/null
-called "apply holds the library" "hold $RUN/shaderc.pid $LIB"
-has "and it is on" "$(ctl status)" "shaderc_state=on"
-phone
-ctl apply >/dev/null
-not_called "and leaves it alone when the switch is off" "hold"
-
-# ---------------------------------------------------------- real-time threads for the app in front
-phone
-app system_server 900 1000
-expect "fifo on" "$(ctl set fifo 1)" "ok=1"
-called "the property is set" "setprop sys.use_fifo_ui 1"
-S=$(ctl status)
-has "fifo is wanted" "$S" "fifo=1"
-has "Android runs without it until it starts again" "$S" "fifo_state=restart"
-expect "what Android started with is noted" "$(cat "$RUN/fifo.live")" "900 0"
-logged "that is logged" "fifo: property 1, in effect once Android starts again"
-# Android starts again: system_server is another process
-app system_server 2900 9000
-has "now it is on" "$(ctl status)" "fifo_state=on"
-[ ! -e "$RUN/fifo.live" ] && ok || bad "the note of the old start is gone"
-expect "fifo off" "$(ctl set fifo 0)" "ok=1"
-called "the property is cleared" "setprop sys.use_fifo_ui 0"
-S=$(ctl status)
-has "fifo is no longer wanted" "$S" "fifo=0"
-has "and still at work until Android starts again" "$S" "fifo_state=restart"
-expect "on again before that" "$(ctl set fifo 1)" "ok=1"
-has "is on as if nothing happened" "$(ctl status)" "fifo_state=on"
-[ ! -e "$RUN/fifo.live" ] && ok || bad "nothing to wait for"
-
-# switched on and back off before Android started again
-phone
-app system_server 900 1000
-ctl set fifo 1 >/dev/null
-ctl set fifo 0 >/dev/null
-has "off as if nothing happened" "$(ctl status)" "fifo_state=off"
-
-# a property someone else set is reported and left alone
-phone
-app system_server 900 1000
+# Android's own switch sets an app back as it leaves the front: it goes off,
+# and is still at work until Android has started again
+rt_phone
 mkdir -p "$T/props" && echo 1 >"$T/props/sys.use_fifo_ui"
-S=$(ctl status)
-has "not wanted" "$S" "fifo=0"
-has "but on" "$S" "fifo_state=on"
-ctl apply >/dev/null
-not_called "apply leaves it alone" "setprop sys.use_fifo_ui"
-expect "switching it on changes nothing" "$(ctl set fifo 1)" "ok=1"
-not_called "the property is as wanted already" "setprop sys.use_fifo_ui"
-has "on" "$(ctl status)" "fifo_state=on"
-
-# after a reboot the root manager did not see: the property is gone
-phone
-app system_server 900 1000
-mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
-has "wanted and off" "$(ctl status)" "fifo_state=off"
-expect "apply" "$(ctl apply)" "ok=1"
-called "sets the property" "setprop sys.use_fifo_ui 1"
-has "and waits for Android to start again" "$(ctl status)" "fifo_state=restart"
-: >"$T/calls"
-expect "apply at boot does the same" "$(ctl apply boot)" "ok=1"
-not_called "nothing to set twice" "setprop sys.use_fifo_ui"
-
-# before Android starts
-phone
-ctl early
-not_called "early: nothing unless switched on" "resetprop"
-mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
-ctl early
-called "early: the property is written without init" "resetprop -n sys.use_fifo_ui 1"
-not_called "early: never through init" "setprop"
-logged "early is logged" "fifo: property 1, before Android starts"
-app system_server 900 1000
-has "Android then starts with it" "$(ctl status)" "fifo_state=on"
-
-phone
-mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
-: >"$DATA/paused"
-ctl early
-not_called "early: paused does nothing" "resetprop"
-rm "$DATA/paused"
-echo "00000000-old" >"$DATA/starting"
-ctl early
-not_called "early: nor does a start that did not finish" "resetprop"
-
-# post-fs-data.sh is that and nothing else
-phone
-mkdir -p "$DATA" && echo "FIFO=1" >"$DATA/conf"
-export SHELL_CMD
-echo 'sh() { $SHELL_CMD -c '"'"'. "$T/prelude.sh"; . "$0"'"'"' "$@"; }' >"$T/prelude-sh.sh"
-PATH="$T/bin:$PATH" $SHELL_CMD -c '. "$T/prelude.sh"; . "$T/prelude-sh.sh"; . "$0"' "$T/mod/post-fs-data.sh"
-called "post-fs-data: the property is written" "resetprop -n sys.use_fifo_ui 1"
-
-# Android once more
-phone
+expect "on with Android's switch on" "$(ctl set rt 1)" "ok=1"
+called "Android's switch is turned off" "setprop sys.use_fifo_ui 0"
+has "Android has to start again" "$(ctl status)" "rt_state=restart"
+logged "logged" "fifo: Android's own switch 0, in effect once Android starts again"
+native system_server 60
+thread 60 61 android.anim
+has "after that it is on" "$(ctl status)" "rt_state=on"
 expect "soft" "$(ctl soft)" "ok=1"
 sleep 0.5
 called "Android is asked to start again" "am restart"
 logged "soft is logged" "Android is started again"
+
+# the program could not set them
+rt_phone
+: >"$T/rt.fail"
+expect "refused" "$(ctl set rt 1)" "error=failed"
+S=$(ctl status)
+has "an error" "$S" "rt_state=err"
+logged "with what the program said" "rt ui: not set: rt: 100: Operation not permitted"
+[ ! -e "$RUN/watch.rt" ] && ok || bad "a watcher tries again and again"
+rm -f "$T/rt.fail"
+expect "a new try works" "$(ctl set rt 1)" "ok=1"
+has "and the error is gone" "$(ctl status)" "rt_state=on"
+
+# a build without the program
+rt_phone
+rm -f "$T/mod/bin/rt"
+S=$(ctl status)
+has "not available" "$S" "rt_state=na"
+has "says why" "$S" "rt_why=build"
+expect "cannot be switched on" "$(ctl set rt 1)" "error=failed"
+
+# apply, at boot and later; with nothing kept the watcher still looks after them
+rt_phone
+printf 'KEEP_UI=0\nKEEP_HOME=0\n' >"$DATA/conf"
+expect "apply at boot" "$(ctl apply boot)" "ok=1"
+called "sets them" "rt on 100 105"
+rm -f "$RUN/watch.rt"
+ctl watch
+[ -e "$RUN/watch.rt" ] && ok || bad "the watcher at boot does not look after them"
+printf 'RT=0\nKEEP_UI=0\nKEEP_HOME=0\n' >"$DATA/conf"
+rt_phone
+printf 'RT=0\nKEEP_UI=0\nKEEP_HOME=0\n' >"$DATA/conf"
+ctl apply >/dev/null
+ctl watch
+not_called "switched off, nothing is set" "rt"
 
 # ---------------------------------------------------------- kept in RAM
 phone
@@ -728,8 +723,6 @@ has "System UI is wanted by default" "$S" "ui=1"
 has "the home app too" "$S" "home=1"
 has "system_server is not" "$S" "server=0"
 has "nothing applied yet" "$S" "ui_state=off"
-has "RAM of the phone" "$S" "mem_total_kb=11351040"
-has "a tenth of it is the most all floors come to" "$S" "keep_cap_kb=1135100"
 has "the home app is named" "$S" "home_app=com.sec.android.app.launcher"
 has "a system process that is not there cannot be kept" "$S" "server_state=none"
 if printf '%s\n' "$S" | grep -q '^sf\|^composer\|^alloc'; then bad "a switch that is gone is still reported"; else ok; fi
@@ -739,9 +732,8 @@ app com.android.systemui 100 5000
 app com.example.home 200 6000
 expect "System UI on" "$(ctl set ui 1)" "ok=1"
 expect "the controller is switched on at the root" "$(cat "$CG/cgroup.subtree_control")" "+memory"
-expect "no floor before the floors are worked out" "$(cat "$CG/dejank-ui/memory.min")" "0"
-expect "the floors are counted from the watcher's start" "$(cat "$RUN/floor.start")" "1000"
-expect "swap is left as the system has it" "$(cat "$CG/dejank-ui/memory.swap.max")" "max"
+expect "no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"
+expect "none of its heap is swapped" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
 called "System UI is restarted into its group" "kill 100"
 not_called "the home app is left alone" "kill 200"
 expect "the new process is in the group" "$(cat "$CG/dejank-ui/cgroup.procs")" "101"
@@ -751,59 +743,18 @@ logged "it is logged" "keep ui: on"
 S=$(ctl status)
 has "System UI is on" "$S" "ui_state=on"
 has "what its group holds" "$S" "ui_kb=641291"
-has "no floor yet" "$S" "ui_min_kb=0"
+has "its heap, which is what is kept" "$S" "ui_heap_kb=292968"
 has "the home app is not applied" "$S" "home_state=off"
+printf '%s\n' "anon 400000000" "file 390000000" "shmem 8000000" "file_mapped 282000000" >"$CG/dejank-ui/memory.stat"
+has "the heap as it is now" "$(ctl status)" "ui_heap_kb=390625"
 
-# the floor: nine tenths of what the process holds, without files nothing has mapped
-echo 800000000 >"$CG/dejank-ui/memory.current"
-printf '%s\n' "anon 400000000" "file 390000000" "kernel 10000000" "shmem 8000000" "file_mapped 282000000" >"$CG/dejank-ui/memory.stat"
-ctl watch keep
-expect "not in the first second" "$(cat "$CG/dejank-ui/memory.min")" "0"
-echo "1001.20 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "after one second: nine tenths of usage less the unmapped file cache" "$(cat "$CG/dejank-ui/memory.min")" "615150K"
-S=$(ctl status)
-has "the floor is shown" "$S" "ui_min_kb=615150"
-has "and called a floor" "$S" "ui_rule=floor"
-has "next to what the group holds" "$S" "ui_kb=781250"
-echo 900000000 >"$CG/dejank-ui/memory.current"
-echo "1003.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "not again before the fourth second" "$(cat "$CG/dejank-ui/memory.min")" "615150K"
-echo "1004.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "again after four seconds" "$(cat "$CG/dejank-ui/memory.min")" "703080K"
-expect "two of the four steps done" "$(cat "$RUN/floor.step")" "2"
-# a look that comes late does the steps it missed in one
-echo 800000000 >"$CG/dejank-ui/memory.current"
-echo "1070.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "16 and 64 s in one look" "$(cat "$CG/dejank-ui/memory.min")" "615150K"
-expect "the first minute is over" "$(cat "$RUN/floor.step")" "4"
-echo 900000000 >"$CG/dejank-ui/memory.current"
-echo "1200.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "left alone for half an hour" "$(cat "$CG/dejank-ui/memory.min")" "615150K"
-echo "2900.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "then worked out again" "$(cat "$CG/dejank-ui/memory.min")" "703080K"
-
-# a switch starts the watcher anew, and with it the count for all floors
 expect "the home app on" "$(ctl set home 1)" "ok=1"
 called "the default home app is restarted into its own group" "kill 200"
 expect "it is in its group" "$(cat "$CG/dejank-home/cgroup.procs")" "201"
 expect "the home app is remembered" "$(cat "$DATA/home")" "com.example.home"
 has "it is named" "$(ctl status)" "home_app=com.example.home"
-expect "counted from now" "$(cat "$RUN/floor.start")" "2900"
-expect "System UI keeps its floor meanwhile" "$(cat "$CG/dejank-ui/memory.min")" "703080K"
-expect "the home app has none yet" "$(cat "$CG/dejank-home/memory.min")" "0"
-# all floors together hold a tenth of the RAM at most: 1135100 kB here.
-# 703080 + 577080 is more, so both shrink to 88 percent
-echo "2901.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "over the cap, System UI shrinks" "$(cat "$CG/dejank-ui/memory.min")" "618640K"
-expect "and the home app by the same factor" "$(cat "$CG/dejank-home/memory.min")" "507760K"
-has "the floors shown are the ones in force" "$(ctl status)" "home_min_kb=507760"
+expect "it has no floor" "$(cat "$CG/dejank-home/memory.min")" "0"
+expect "and none of its heap is swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
 
 # a restarted app shows up outside its group; the watcher brings it in
 app com.example.home 300 99000
@@ -811,22 +762,12 @@ has "the new one is outside" "$(ctl status)" "home_state=wait"
 ctl watch keep
 has "the watcher moved it" "$(ctl status)" "home_state=on"
 not_called "without restarting it again" "kill 300"
-expect "its group keeps the floor until the floors are next worked out" "$(cat "$CG/dejank-home/memory.min")" "507760K"
-# a group whose process is not there keeps the floor it had
 "$T/bin/gone" 300
 rm -f "$T/pids/com.example.home"
-echo 400000000 >"$CG/dejank-home/memory.current"
-echo "2904.00 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "the floors were worked out" "$(cat "$RUN/floor.step")" "2"
-expect "the empty group was not measured" "$(cat "$CG/dejank-home/memory.min")" "507760K"
 app com.example.home 310 290400
 ctl watch keep
 has "the home app is back in its group" "$(ctl status)" "home_state=on"
-
-# a floor that goes leaves room for the others
 expect "the home app off" "$(ctl set home 0)" "ok=1"
-expect "System UI gets its full floor back" "$(cat "$CG/dejank-ui/memory.min")" "703080K"
 expect "the home app on again" "$(ctl set home 1)" "ok=1"
 
 expect "System UI off" "$(ctl set ui 0)" "ok=1"
@@ -866,13 +807,6 @@ ctl set home 1 >/dev/null
 called "falls back to One UI Home" "kill 400"
 
 # the system processes: moved as they are, never restarted
-# native <name> <pid>: one that has run since boot, in Android's own group
-native() {
-    app "$1" "$2" 300
-    mkdir -p "$CG/system/uid_1000/pid_$2"
-    : >"$CG/system/uid_1000/pid_$2/cgroup.procs"
-    echo "0::/system/uid_1000/pid_$2" >"$PROC/$2/cgroup"
-}
 
 phone
 native system_server 50
@@ -897,18 +831,8 @@ has "the new one is outside" "$(ctl status)" "server_state=wait"
 ctl watch keep
 has "the watcher moved it" "$(ctl status)" "server_state=on"
 not_called "without restarting anything" "kill"
-# at boot: what system_server read while it scanned the packages is asked back, once
-ctl set ui 0 >/dev/null
-ctl set home 0 >/dev/null
-printf '%s\n' "anon 100000000" "file 300000000" "shmem 4000000" "file_mapped 96000000" >"$CG/dejank-server/memory.stat"
-ctl watch keep
-[ ! -f "$CG/dejank-server/memory.reclaim" ] && ok || bad "asked back by a watcher that a switch started"
-ctl watch
-expect "the unmapped file cache, and nothing swapped for it" "$(cat "$CG/dejank-server/memory.reclaim")" "195312K swappiness=0"
-logged "it is logged" "server: asked 195312 KiB of unmapped file cache back"
-echo gone >"$CG/dejank-server/memory.reclaim"
-ctl watch
-expect "only once in a boot" "$(cat "$CG/dejank-server/memory.reclaim")" "gone"
+expect "system_server keeps its heap as the apps do" "$(cat "$CG/dejank-server/memory.swap.max")" "0"
+expect "with no floor" "$(cat "$CG/dejank-server/memory.min")" "0"
 
 expect "system_server off" "$(ctl set server 0)" "ok=1"
 expect "back where it came from" "$(cat "$CG/system/uid_1000/pid_55/cgroup.procs")" "55"
@@ -919,56 +843,24 @@ expect "nothing to keep" "$(ctl set server 1)" "error=failed"
 [ ! -d "$CG/dejank-server" ] && ok || bad "a group was left behind for a process that is not there"
 expect "the controller is not left on" "$(cat "$CG/cgroup.subtree_control")" "-memory"
 
-# as on the phone: System UI and the home app keep their heap and have no
-# floor; system_server has a floor
-export HEAP="ui home"
+# an update from a version with floors, or with all of a group kept
 phone
 native system_server 50
 app com.android.systemui 100 5000
 app com.example.home 200 6000
-expect "heap: System UI on" "$(ctl set ui 1)" "ok=1"
-expect "heap: none of it is swapped, from the start" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
-expect "heap: it has no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"
-expect "heap: system_server on" "$(ctl set server 1)" "ok=1"
-expect "heap: its swap is left as the system has it" "$(cat "$CG/dejank-server/memory.swap.max")" "max"
-expect "heap: the home app on" "$(ctl set home 1)" "ok=1"
-expect "heap: the home app is not swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
-expect "heap: and has no floor" "$(cat "$CG/dejank-home/memory.min")" "0"
-# what keeps its heap takes no part in the floors or their cap, however much it holds
-echo 2000000000 >"$CG/dejank-ui/memory.current"
-printf '%s\n' "anon 400000000" "file 1600000000" "file_mapped 200000000" >"$CG/dejank-ui/memory.stat"
-echo 800000000 >"$CG/dejank-server/memory.current"
-printf '%s\n' "anon 400000000" "file 390000000" "kernel 10000000" "shmem 8000000" "file_mapped 282000000" >"$CG/dejank-server/memory.stat"
-echo "1001.20 900.00" >"$PROC/uptime"
-ctl watch keep
-expect "heap: system_server gets its floor in full" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-expect "heap: System UI gets none when the floors are worked out" "$(cat "$CG/dejank-ui/memory.min")" "0"
-expect "heap: nor does the home app" "$(cat "$CG/dejank-home/memory.min")" "0"
-S=$(ctl status)
-has "heap: the floor is shown" "$S" "server_min_kb=615150"
-has "heap: what System UI holds is shown" "$S" "ui_kb=1953125"
-has "heap: and its heap as what is kept" "$S" "ui_min_kb=390625"
-has "heap: the status says which rule a process has" "$S" "ui_rule=heap"
-has "heap: for the one with a floor too" "$S" "server_rule=floor"
-# an update from the build that kept both entire
+mkdir -p "$DATA" && echo "com.example.home" >"$DATA/home"
+ctl set ui 1 >/dev/null
+ctl set home 1 >/dev/null
+ctl set server 1 >/dev/null
 echo max >"$CG/dejank-ui/memory.min"
-echo max >"$RUN/raw.ui"
+echo 500000K >"$CG/dejank-home/memory.min" && echo max >"$CG/dejank-home/memory.swap.max"
+echo 615150K >"$CG/dejank-server/memory.min" && echo max >"$CG/dejank-server/memory.swap.max"
 ctl watch keep
 expect "update: what was kept entire has no floor now" "$(cat "$CG/dejank-ui/memory.min")" "0"
-expect "update: and is still not swapped" "$(cat "$CG/dejank-ui/memory.swap.max")" "0"
-[ ! -e "$RUN/raw.ui" ] && ok || bad "update: the mark of the old rule is left"
-# an update from a build that gave both a floor and left their swap alone
-echo 500000K >"$CG/dejank-home/memory.min"
-echo max >"$CG/dejank-home/memory.swap.max"
-echo 500000 >"$RUN/raw.home"
-ctl watch keep
 expect "update: the floor of the home app is gone" "$(cat "$CG/dejank-home/memory.min")" "0"
 expect "update: and its heap is no longer swapped" "$(cat "$CG/dejank-home/memory.swap.max")" "0"
-expect "update: system_server keeps its floor" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-expect "heap: System UI off" "$(ctl set ui 0)" "ok=1"
-[ ! -d "$CG/dejank-ui" ] && ok || bad "heap: the group is not removed"
-expect "heap: system_server keeps its floor then" "$(cat "$CG/dejank-server/memory.min")" "615150K"
-export HEAP=
+expect "update: system_server has no floor either" "$(cat "$CG/dejank-server/memory.min")" "0"
+expect "update: and keeps its heap" "$(cat "$CG/dejank-server/memory.swap.max")" "0"
 
 # switches of versions before this one: SurfaceFlinger and the two display
 # services were moved as they were and brought next to nothing with them
@@ -1014,7 +906,7 @@ expect "and cannot be turned on" "$(ctl set ui 1)" "error=failed"
 [ ! -d "$CG/dejank-ui" ] && ok || bad "a group was made although Android does it itself"
 expect "apply leaves it alone as well" "$(ctl apply)" "ok=1"
 not_called "nothing is restarted" "kill"
-has "the other fixes still apply" "$(ctl status)" "reserve_state=on"
+has "the other fixes still apply" "$(ctl status)" "gpu_state=on"
 expect "the answer is kept for this build" "$(cat "$DATA/official")" "1 1"
 ctl watch
 [ ! -d "$CG/dejank-ui" ] && ok || bad "the watcher made a group although Android does it itself"
@@ -1100,7 +992,7 @@ expect "resume" "$(ctl resume)" "ok=1"
 S=$(ctl status)
 has "no longer paused" "$S" "paused=0"
 has "resume applies gpu" "$S" "gpu_state=on"
-has "resume applies reserve" "$S" "reserve_state=on"
+has "resume applies the threads" "$S" "rt_state=on"
 has "resume applies what is kept in RAM" "$S" "ui_state=on"
 
 # ---------------------------------------------------------- apply
@@ -1110,7 +1002,7 @@ ctl set gpu 0 >/dev/null
 expect "apply at boot" "$(ctl apply boot)" "ok=1"
 S=$(ctl status)
 has "a fix that is off stays off" "$S" "gpu_state=off"
-has "reserve is applied" "$S" "reserve_state=on"
+has "the threads are applied" "$S" "rt_state=on"
 has "what is kept in RAM is left to the watcher" "$S" "ui_state=off"
 expect "apply now" "$(ctl apply)" "ok=1"
 S=$(ctl status)
@@ -1120,20 +1012,21 @@ has "what is off stays off" "$S" "server_state=none"
 # ---------------------------------------------------------- settings file
 phone
 mkdir -p "$DATA"
-printf '%s\n' 'GPU=0' 'RESERVE=2' 'KEEP_UI=$(touch "$T/executed")' 'junk' 'EVIL=1; touch "$T/executed"' 'KEEP_SERVER=1' 'KEEP_SF=1' >"$DATA/conf"
+printf '%s\n' 'GPU=0' 'RT=2' 'KEEP_UI=$(touch "$T/executed")' 'junk' 'EVIL=1; touch "$T/executed"' 'KEEP_SERVER=1' 'KEEP_SF=1' 'RESERVE=1' 'FIFO=1' >"$DATA/conf"
 S=$(ctl status)
 has "a saved 0 is read" "$S" "gpu=0"
-has "anything but 0 or 1 is ignored" "$S" "reserve=1"
+has "anything but 0 or 1 is ignored" "$S" "rt=1"
 has "a value that is a command is ignored" "$S" "ui=1"
 has "a saved 1 is read" "$S" "server=1"
 has "a missing key keeps its default" "$S" "home=1"
-has "a key that is not there is off where off is the default" "$S" "fifo=0"
+has "a key that is not there is off where off is the default" "$S" "kvmalloc=0"
+ctl set gpu 1 >/dev/null
+if grep -q 'RESERVE\|FIFO\|SHADERC' "$DATA/conf"; then bad "a switch that is gone is saved again"; else ok; fi
 [ ! -e "$T/executed" ] && ok || bad "something in the settings file was executed"
 expect "unknown switch" "$(ctl set blur 1)" "error=name"
 expect "unknown value" "$(ctl set gpu 2)" "error=value"
 
 # ---------------------------------------------------------- the whole start
-export HEAP="ui home"
 phone
 app com.android.systemui 100 5000
 app com.example.home 200 6000
@@ -1145,7 +1038,7 @@ PATH="$T/bin:$PATH" BOOT_SETTLE=0 SETTLED_AFTER=0 $SHELL_CMD -c '. "$T/prelude.s
 sleep 1
 S=$(ctl status)
 has "service: gpu" "$S" "gpu_state=on"
-has "service: reserve" "$S" "reserve_state=on"
+has "service: the threads" "$S" "rt_state=on"
 has "service: System UI" "$S" "ui_state=on"
 has "service: the home app" "$S" "home_state=on"
 expect "service: System UI has no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"

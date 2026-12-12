@@ -42,37 +42,35 @@ class ScreenshotTest {
 
     private fun status(vararg change: Pair<String, String>): Status {
         val map = linkedMapOf(
-            "api" to "7", "version" to "v0.2.0", "build" to "4", "paused" to "0",
-            "fifo" to "0", "fifo_state" to "off",
+            "api" to "8", "version" to "v0.2.0", "build" to "4", "paused" to "0",
+            "rt" to "1", "rt_state" to "on", "rt_why" to "", "rt_found" to "7", "rt_now" to "7", "rt_back" to "0",
             "gpu" to "1", "gpu_state" to "on", "gpu_why" to "", "gpu_was" to "2",
             "kvmalloc" to "0", "kvmalloc_state" to "off", "kvmalloc_why" to "", "kvmalloc_seen" to "", "kvmalloc_changed" to "",
-            "reserve" to "1", "reserve_state" to "on", "reserve_now" to "300", "reserve_stock" to "73",
-            "shaderc" to "0", "shaderc_state" to "off", "shaderc_why" to "", "shaderc_kb" to "",
-            "keep_why" to "", "mem_total_kb" to "11351040", "keep_cap_kb" to "1135100",
-            "ui" to "1", "ui_state" to "on", "ui_kb" to "941056", "ui_min_kb" to "465920", "ui_rule" to "heap",
-            "home" to "1", "home_state" to "on", "home_kb" to "477184", "home_min_kb" to "245760", "home_rule" to "heap",
-            "server" to "0", "server_state" to "off", "server_kb" to "", "server_min_kb" to "", "server_rule" to "floor",
+            "keep_why" to "",
+            "ui" to "1", "ui_state" to "on", "ui_kb" to "941056", "ui_heap_kb" to "465920",
+            "home" to "1", "home_state" to "on", "home_kb" to "477184", "home_heap_kb" to "245760",
+            "server" to "0", "server_state" to "off", "server_kb" to "", "server_heap_kb" to "",
         )
         change.forEach { (k, v) -> map[k] = v }
         return parseStatus(map.entries.joinToString("\n") { "${it.key}=${it.value}" })!!
     }
 
     private val fresh = arrayOf(
-        "gpu_state" to "off", "gpu_was" to "", "reserve_state" to "off", "reserve_now" to "73",
-        "ui_state" to "off", "ui_kb" to "", "ui_min_kb" to "",
-        "home_state" to "off", "home_kb" to "", "home_min_kb" to "",
+        "rt_state" to "off", "rt_found" to "0", "rt_now" to "0",
+        "gpu_state" to "off", "gpu_was" to "",
+        "ui_state" to "off", "ui_kb" to "", "ui_heap_kb" to "",
+        "home_state" to "off", "home_kb" to "", "home_heap_kb" to "",
     )
 
     /** Everything in the chain switched on, the way a phone looks a while after that. */
     private val all = arrayOf(
-        "server" to "1", "server_state" to "on", "server_kb" to "460800", "server_min_kb" to "474112",
-        "shaderc" to "1", "shaderc_state" to "on", "shaderc_kb" to "23120",
+        "server" to "1", "server_state" to "on", "server_kb" to "460800", "server_heap_kb" to "301056",
         "kvmalloc" to "1", "kvmalloc_state" to "on", "kvmalloc_seen" to "1300", "kvmalloc_changed" to "1234",
-        "fifo" to "1", "fifo_state" to "on",
+        "rt_back" to "2",
     )
 
-    /** The real-time threads were just switched on: Android has to start again. */
-    private val restart = arrayOf("fifo" to "1", "fifo_state" to "restart")
+    /** Android runs with its own switch on, which sets the apps back: it has to start again. */
+    private val restart = arrayOf("rt_state" to "restart")
 
     private fun shoot(
         name: String,
@@ -242,7 +240,7 @@ class ScreenshotTest {
         "kvmalloc_state" to "na", "kvmalloc_why" to "kernel",
         "keep_why" to "official",
         "ui_state" to "na", "home_state" to "na", "server_state" to "na",
-        "ui_kb" to "", "ui_min_kb" to "", "home_kb" to "", "home_min_kb" to "",
+        "ui_kb" to "", "ui_heap_kb" to "", "home_kb" to "", "home_heap_kb" to "",
     )
 
     @Test

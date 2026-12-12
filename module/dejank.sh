@@ -8,59 +8,36 @@
 #   sh dejank.sh soft         starts Android again, on the running kernel
 #   sh dejank.sh log [lines]
 #
-# fifo     Android's own switch, sys.use_fifo_ui: the threads that draw the
-#          app in front are real-time threads; off unless switched on
+# rt       the threads that draw the system's animations run as real-time
+#          threads, so a frame does not wait for a CPU behind other apps
 # gpu      loads kgsl_nowait.ko: the Adreno driver takes a smaller block of
 #          memory at once instead of waiting for a large one
 # kvmalloc loads kvmalloc_nowait.ko: a kernel request that can do without
 #          contiguous memory no longer frees memory on the spot to get it,
 #          as from Linux 6.16; off unless switched on
-# reserve  vm.watermark_scale_factor = 300: memory is freed in the background
-#          earlier, so apps rarely have to wait for it
-# shaderc  keeps the Adreno driver's shader compiler in RAM; off unless
-#          switched on
 #
 # Kept in RAM, one switch and one memory group per process:
 #   ui home   System UI and the home app; on by default, restarted once into
 #             their groups
-#   server    system_server; moved as it is
-# A process that is moved as it is brings nothing along: what it holds stays
-# with the group it came from, and only what it allocates from then on counts
-# for its new one. SurfaceFlinger and the two display services allocate next
-# to nothing after boot, so their floors came to a few megabytes at most.
-# Their switches are gone, and their groups are taken down by this version.
-#
-# System UI and the home app keep their heap: none of their anonymous memory is
-# swapped out. They have no floor, and their file pages are the system's to
-# reclaim as it does anywhere. Two other rules were on the phone before this:
-#   - a floor by the rules below followed the home app down while it was in
-#     the background, to 28 MB for a home app holding 228 MB, and the first
-#     swipe up from an app waited for what had gone
-#   - keeping both entire, with nothing reclaimed and nothing swapped, stopped
-#     that and held on to their file cache too: 388 MB of it in 19 hours and
-#     growing. With memory short, what could no longer be taken from them was
+#   server    system_server; moved as it is, so what it holds by then stays
+#             with the group it came from
+# A group keeps its heap: none of its anonymous memory is swapped out. It has
+# no floor, and its file pages are the system's to reclaim as anywhere. Two
+# other rules were on the phone before this:
+#   - a floor of nine tenths of what the process held, after Android's
+#     SystemMemoryBudgetManager, followed the home app down while it was in
+#     the background, to 28 MB for a home app holding 228 MB
+#   - keeping a group entire held on to its file cache as well: 388 MB of it
+#     in 19 hours and growing, and what could no longer be taken from it was
 #     taken from the rest, SurfaceFlinger's code included
+# Where Android keeps these processes in RAM itself, these switches cannot be
+# turned on.
 #
-# system_server gets a floor the kernel does not reclaim below. The rules are
-# those of Android's SystemMemoryBudgetManager as its documentation gives them
-# (source.android.com, "System memory budgets"; its source is not public yet):
-#   - a floor is nine tenths of what the process holds, without the file cache
-#     nothing has mapped
-#   - all floors are worked out together, 1, 4, 16 and 64 s after the start and
-#     every half hour after that; the start is the watcher's, as it is the
-#     service's after boot there
-#   - together they hold at most a tenth of the RAM; when they would hold more,
-#     every floor shrinks by the same factor
-#   - swap is left as the system has it
-#   - 10 s after boot has completed, the file cache nothing has mapped is asked
-#     back from system_server's group, once
-# Android writes a floor at three levels of its own groups because a parent
-# caps its children. A group here has no parent but the root, so one write
-# does the same. Where Android runs that service itself, these switches cannot
-# be turned on.
+# Versions before this one also raised vm.watermark_scale_factor and held the
+# GPU driver's shader compiler in RAM. No trace showed either to help; an
+# update undoes both.
 #
 # Nothing is written to /system or /vendor; a reboot undoes all of it.
-# post-fs-data.sh sets the one thing Android reads only as it starts.
 
 MODDIR=${0%/*}
 DATA=${DATA:-/data/adb/oneui-dejank} # settings and log
@@ -78,12 +55,7 @@ BACK=${BACK-"/dev/cpuset /dev/cpuctl /dev/blkio"}
 REVIVE=${REVIVE:-1}
 NAP=${NAP:-0.1}
 KEEP="ui home server"
-HEAP=${HEAP-"ui home"}      # keep their heap; the others get a floor
 RETIRED="sf composer alloc" # switches of versions before this one
-SETTLE=${SETTLE:-"1 4 16 64"} # seconds after the start at which the floors are worked out
-REFRESH=${REFRESH:-1800}      # and seconds between two looks after that
-FLOOR_PCT=90                  # how much of what a process works with is kept
-CAP_PCT=10                    # all floors together, in percent of the RAM
 CONF=$DATA/conf
 LOG=$DATA/log
 GUARD=$DATA/starting
@@ -96,10 +68,8 @@ KV_VERSION=2 # of kvmalloc_nowait.ko as this script expects it
 KV_TRY=$DATA/kvmalloc.trying   # the boot and second the hook was switched on in, until it has held
 KV_TRIP=$DATA/kvmalloc.tripped # the phone went down before that
 KV_HOLD=${KV_HOLD:-3}
-RESERVE_TARGET=300
-SC_FILES=${SC_FILES:-/vendor/lib64/libllvm-qgl.so}
-SC_BIN=$MODDIR/bin/hold
-SC_PID=$RUN/shaderc.pid
+RT_BIN=$MODDIR/bin/rt
+RT_KEYS="ui home server"
 FIFO_PROP=sys.use_fifo_ui
 FIFO_MARK=$RUN/fifo.live # system_server's pid and what it started with, while the property says otherwise
 SOFT_AFTER=${SOFT_AFTER:-1}
@@ -121,11 +91,9 @@ log() {
 
 # Only these keys with 0 or 1 are read; nothing in the file is executed.
 load_conf() {
-    FIFO=0
+    RT=1
     GPU=1
     KV=0
-    RESERVE=1
-    SC=0
     K_ui=1
     K_home=1
     K_server=0
@@ -136,11 +104,9 @@ load_conf() {
     while IFS='=' read -r k v || [ -n "$k" ]; do
         case $v in 0 | 1) ;; *) continue ;; esac
         case $k in
-        FIFO) FIFO=$v ;;
+        RT) RT=$v ;;
         GPU) GPU=$v ;;
         KVMALLOC) KV=$v ;;
-        RESERVE) RESERVE=$v ;;
-        SHADERC) SC=$v ;;
         KEEP_UI) K_ui=$v && c_new=1 ;;
         KEEP_HOME) K_home=$v && c_new=1 ;;
         KEEP_SERVER) K_server=$v && c_new=1 ;;
@@ -157,8 +123,8 @@ load_conf() {
 }
 
 save_conf() {
-    printf 'FIFO=%s\nGPU=%s\nKVMALLOC=%s\nRESERVE=%s\nSHADERC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
-        "$FIFO" "$GPU" "$KV" "$RESERVE" "$SC" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'RT=%s\nGPU=%s\nKVMALLOC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
+        "$RT" "$GPU" "$KV" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
 }
 
 # wanted <key>: is this switch on in the settings?
@@ -433,135 +399,26 @@ kv_off() {
     log "kvmalloc: off, ${VAL:-0} requests did not wait"
 }
 
-# ------------------------------------------------------------- reserve
+# ------------------------------------------------------------- retired
 
-# RES_NOW, and RES_STOCK: the phone's own value, noted before the first change
-reserve_state() {
-    RES_NOW=
-    RES_STOCK=
-    if [ ! -f "$WSF" ]; then
-        RES_STATE=na
-        return 0
+# What a version before this one did in this boot and this one does not:
+# a raised watermark goes back to the phone's own value, and the program that
+# held the shader compiler is ended.
+retired_undo() {
+    first "$RUN/reserve.stock"
+    if is_num "$VAL" && [ -f "$WSF" ]; then
+        echo "$VAL" >"$WSF" 2>/dev/null
+        log "reserve: retired, back to $VAL"
     fi
-    RES_NOW=$(cat "$WSF" 2>/dev/null)
-    RES_STOCK=$(cat "$RUN/reserve.stock" 2>/dev/null)
-    is_num "$RES_STOCK" || RES_STOCK=$RES_NOW
-    if is_num "$RES_NOW" && [ "$RES_NOW" -ge "$RESERVE_TARGET" ]; then RES_STATE=on; else RES_STATE=off; fi
-}
-
-reserve_on() {
-    reserve_state
-    [ "$RES_STATE" = na ] && return 1
-    [ "$RES_STATE" = on ] && return 0
-    [ -f "$RUN/reserve.stock" ] || echo "$RES_NOW" >"$RUN/reserve.stock"
-    echo "$RESERVE_TARGET" >"$WSF" 2>/dev/null
-    reserve_state
-    [ "$RES_STATE" = on ] || return 1
-    log "reserve: on, $RES_STOCK -> $RES_NOW"
-}
-
-reserve_off() {
-    stock=$(cat "$RUN/reserve.stock" 2>/dev/null)
-    is_num "$stock" || return 0
-    echo "$stock" >"$WSF" 2>/dev/null
-    log "reserve: off, back to $stock"
-}
-
-# ------------------------------------------------------------- shaderc
-
-# The first time an app draws in a way it has not drawn before, the Adreno
-# driver compiles a shader for it, in the middle of a frame, with the code in
-# libllvm-qgl.so. Nothing else runs that code, so the kernel drops the file
-# from RAM, and the compile then stops for flash again and again: 10 to 112 ms
-# of a frame in the traces this was found in, on top of the compile itself.
-# The file is kept in RAM the way Android's PinnerService keeps the files on
-# its list, mapped and locked, by a small program that stays (native/hold.c).
-# Pixel 5 has two libraries of the same driver on that list for the same
-# reason; Samsung's list is empty.
-
-# Whether the program that holds the file is there.
-sc_runs() {
-    first "$SC_PID"
-    is_num "$VAL" || return 1
-    grep -q 'bin/hold' "$PROC/$VAL/cmdline" 2>/dev/null
-}
-
-# SC_STATE: on, off, err or na. SC_WHY:
-#   file   this phone has no such library: another GPU, or another driver
-#   build  this build of the module came without the program
-#   start  the program did not get to hold the file
-# SC_KB: what is held, in kB
-sc_state() {
-    SC_WHY=
-    SC_KB=
-    SCF=
-    for s_f in $SC_FILES; do
-        [ -f "$s_f" ] && SCF="$SCF $s_f"
-    done
-    if sc_runs; then
-        SC_STATE=on
-        while read -r s_k s_v _; do
-            [ "$s_k" = VmLck: ] && SC_KB=$s_v && break
-        done 2>/dev/null <"$PROC/$VAL/status"
-        is_num "$SC_KB" || SC_KB=
-        return 0
-    fi
-    if [ -z "$SCF" ]; then
-        SC_STATE=na
-        SC_WHY=file
-    elif [ ! -f "$SC_BIN" ]; then
-        SC_STATE=na
-        SC_WHY=build
-    elif [ -f "$RUN/shaderc.err" ]; then
-        SC_STATE=err
-        SC_WHY=start
-    else
-        SC_STATE=off
-    fi
-}
-
-# The program returns once the file is held, or with what went wrong.
-sc_on() {
-    rm -f "$RUN/shaderc.err"
-    sc_state
-    [ "$SC_STATE" = na ] && return 1
-    if [ "$SC_STATE" != on ]; then
-        rm -f "$SC_PID"
-        chmod 755 "$SC_BIN" 2>/dev/null
-        # shellcheck disable=SC2086
-        out=$("$SC_BIN" "$SC_PID" $SCF 2>&1 </dev/null)
-        if ! sc_runs; then
-            rm -f "$SC_PID" "$RUN/shaderc.on"
-            : >"$RUN/shaderc.err"
-            log "shaderc: not held: ${out:-the program did not stay}"
-            return 1
-        fi
-        # started by a shell of the app, it would be frozen and killed with it
-        free_pid "$VAL"
-        sc_state
-        log "shaderc: on, ${SC_KB:-?} kB held"
-    fi
-    : >"$RUN/shaderc.on"
-    return 0
-}
-
-sc_off() {
-    rm -f "$RUN/shaderc.err" "$RUN/shaderc.on"
-    if sc_runs; then
+    first "$RUN/shaderc.pid"
+    if is_num "$VAL" && grep -q 'bin/hold' "$PROC/$VAL/cmdline" 2>/dev/null; then
         $KILL -9 "$VAL" 2>/dev/null
-        log "shaderc: off"
+        log "shaderc: retired, the file is let go"
     fi
-    rm -f "$SC_PID"
-    return 0
-}
-
-# A program that is gone is started again by whoever looks next, as the
-# watcher is. One that did not get to hold the file is not tried again.
-sc_revive() {
-    [ -f "$RUN/shaderc.on" ] && [ ! -f "$PAUSE" ] && [ "$REVIVE" = 1 ] || return 0
-    sc_runs && return 0
-    log "shaderc: the program was gone, started again"
-    sc_on
+    rm -f "$RUN/reserve.stock" "$RUN/shaderc.pid" "$RUN/shaderc.on" "$RUN/shaderc.err"
+    # and the notes of the floors
+    rm -f "$RUN/floor.start" "$RUN/floor.step" "$RUN/floor.last" "$RUN/boot.reclaimed"
+    for a in $KEEP; do rm -f "$RUN/raw.$a"; done
     return 0
 }
 
@@ -596,15 +453,6 @@ uptime_s() {
     is_num "$UP" || UP=0
 }
 
-# MEMKB: the RAM of this phone in kB
-mem_total() {
-    MEMKB=
-    while read -r m_k m_v _; do
-        [ "$m_k" = MemTotal: ] && MEMKB=$m_v && break
-    done 2>/dev/null <"$PROC/meminfo"
-    is_num "$MEMKB" || MEMKB=
-}
-
 keep_avail() {
     grep -qw memory "$CG/cgroup.controllers" 2>/dev/null
 }
@@ -614,26 +462,14 @@ grp() {
     G=$CG/dejank-$1
 }
 
-# heap <key>: its group keeps its heap
-heap() {
-    case " $HEAP " in *" $1 "*) return 0 ;; esac
-    return 1
-}
-
-# Says what the group of key $1 may lose. Keeping its heap, it has no floor and
-# none of its anonymous memory is swapped. With a floor, swap is left as the
-# system has it, and the floor comes when the floors are worked out.
+# A group keeps its heap: it has no floor, and none of its anonymous memory is
+# swapped out. An update hands a group over with the rule of the version
+# before, a floor or all of it kept.
 grp_rule() {
     grp "$1"
     [ -f "$G/memory.min" ] || return 0
-    if heap "$1"; then
-        # an update hands the group over with the floor of the version before
-        rm -f "$RUN/raw.$1"
-        echo 0 >"$G/memory.min" 2>/dev/null
-        echo 0 >"$G/memory.swap.max" 2>/dev/null
-        return 0
-    fi
-    echo max >"$G/memory.swap.max" 2>/dev/null
+    echo 0 >"$G/memory.min" 2>/dev/null
+    echo 0 >"$G/memory.swap.max" 2>/dev/null
     return 0
 }
 
@@ -717,11 +553,9 @@ official_known() {
     official_check
 }
 
-# Makes $1 a memory group. It sits directly under the root, where its
-# protection is its own setting: no budget from a parent, nothing shared with
-# other apps. It has no floor until the floors are worked out, a second after
-# the watcher starts. Swap is as the system has it; versions before this one
-# had switched it off for the group.
+# Makes $1 a memory group. It sits directly under the root, where what it
+# keeps is its own setting: nothing from a parent, nothing shared with other
+# apps. grp_rule says what that is.
 grp_setup() {
     keep_avail || return 1
     if ! grep -qw memory "$CG/cgroup.subtree_control" 2>/dev/null; then
@@ -775,8 +609,7 @@ in_group() {
     grep -qx "$1" "$2/cgroup.procs" 2>/dev/null
 }
 
-# move <pid> <group>. The group keeps the floor it has until the floors are
-# next worked out.
+# move <pid> <group>
 move() {
     o=$(sed -n 's/^0:://p' "$PROC/$1/cgroup" 2>/dev/null | head -n 1)
     case $o in '' | /dejank | /dejank-*) ;; *) echo "$o" >"$RUN/origin.$1" ;; esac
@@ -847,129 +680,10 @@ place() {
     return 0
 }
 
-# UNMAPPED: the file cache in group $1 that nothing has mapped, in KiB: what a
-# process read or wrote once and does not hold on to.
-unmapped() {
-    u_file=0
-    u_shmem=0
-    u_mapped=0
-    while read -r k v; do
-        case $k in
-        file) kib "$v" && u_file=$KIB ;;
-        shmem) kib "$v" && u_shmem=$KIB ;;
-        file_mapped) kib "$v" && u_mapped=$KIB ;;
-        esac
-    done 2>/dev/null <"$1/memory.stat"
-    UNMAPPED=$((u_file - u_shmem - u_mapped))
-    [ "$UNMAPPED" -gt 0 ] || UNMAPPED=0
-}
-
-# The floor of key $1 before the cap: nine tenths of what its group holds once
-# the unmapped file cache is taken off. Kept in KiB for floors_write.
-# It follows its process down as well as up, as Android's does. One build let
-# the highest figure stand while the process lived: a moment's peak then stood
-# for weeks, took the room under the cap from the others, and came to shield
-# the very file cache the rule leaves out.
-floor() {
-    heap "$1" && return 0
-    grp "$1"
-    first "$G/memory.current"
-    kib "$VAL" || return 1
-    f_cur=$KIB
-    unmapped "$G"
-    f_keep=$((f_cur - UNMAPPED))
-    [ "$f_keep" -gt 0 ] || f_keep=0
-    echo $((f_keep / 100 * FLOOR_PCT)) >"$RUN/raw.$1"
-}
-
-# Writes the floors of all groups. Together they may hold a tenth of the RAM;
-# when they would hold more, every floor shrinks by the same factor.
-floors_write() {
-    w_sum=0
-    for a in $KEEP; do
-        first "$RUN/raw.$a"
-        is_num "$VAL" && w_sum=$((w_sum + VAL))
-    done
-    w_pct=100
-    mem_total
-    if [ -n "$MEMKB" ]; then
-        w_cap=$((MEMKB / 100 * CAP_PCT))
-        [ "$w_sum" -gt "$w_cap" ] && w_pct=$((w_cap * 100 / w_sum))
-    fi
-    for a in $KEEP; do
-        first "$RUN/raw.$a"
-        # a group that keeps its heap has no floor and takes no part in the cap
-        is_num "$VAL" || continue
-        [ "$w_pct" = 100 ] || VAL=$((VAL / 100 * w_pct))
-        grp "$a"
-        echo "${VAL}K" >"$G/memory.min" 2>/dev/null
-    done
-    return 0
-}
-
-# The floors are counted from now.
-floors_begin() {
-    uptime_s
-    echo "$UP" >"$RUN/floor.start"
-    rm -f "$RUN/floor.step" "$RUN/floor.last"
-}
-
-# Works out all floors when they are due: 1, 4, 16 and 64 s after the start,
-# then every half hour. A look that comes late does the steps it missed in
-# one. A group whose process is not there keeps the floor it had.
-floors() {
-    uptime_s
-    first "$RUN/floor.start"
-    f_start=$VAL
-    is_num "$f_start" || return 0
-    first "$RUN/floor.step"
-    f_step=$VAL
-    is_num "$f_step" || f_step=0
-    f_n=0
-    f_all=0
-    for f_t in $SETTLE; do
-        f_all=$((f_all + 1))
-        [ $((UP - f_start)) -ge "$f_t" ] && f_n=$((f_n + 1))
-    done
-    if [ "$f_n" -gt "$f_step" ]; then
-        f_step=$f_n
-    else
-        # still in the first minute, or looked at less than half an hour ago
-        [ "$f_step" -ge "$f_all" ] || return 0
-        first "$RUN/floor.last"
-        is_num "$VAL" && [ $((UP - VAL)) -lt "$REFRESH" ] && return 0
-    fi
-    for a in $KEEP; do
-        [ -f "$RUN/watch.$a" ] || continue
-        grp "$a"
-        has_proc "$G" && floor "$a"
-    done
-    echo "$f_step" >"$RUN/floor.step"
-    echo "$UP" >"$RUN/floor.last"
-    floors_write
-    return 0
-}
-
-# While it scans the packages at boot, system_server reads far more files than
-# it goes on using. Android asks that cache back from its group once, 10 s
-# after boot has completed, and nothing is swapped for it. A kernel that does
-# not know the request refuses it, and then it is left at that.
-boot_reclaim() {
-    [ -f "$RUN/watch.server" ] || return 0
-    grp server
-    has_proc "$G" || return 0
-    unmapped "$G"
-    [ "$UNMAPPED" -gt 0 ] || return 0
-    if echo "${UNMAPPED}K swappiness=0" >"$G/memory.reclaim" 2>/dev/null; then
-        log "server: asked $UNMAPPED KiB of unmapped file cache back"
-    fi
-    return 0
-}
-
 # The watcher has to outlive the command that started it. A new one takes
 # over from one that is already running.
 watch_start() {
-    floors_begin
+    uptime_s
     # on its way: nobody takes it for gone before it has put its own name there
     echo "start $UP" >"$RUN/watch.token"
     detach watch keep
@@ -1032,6 +746,7 @@ watch_revive() {
 }
 
 any_mark() {
+    [ -f "$RUN/watch.rt" ] && return 0
     for a in $KEEP; do
         [ -f "$RUN/watch.$a" ] && return 0
     done
@@ -1063,14 +778,13 @@ keep_on() {
     return 0
 }
 
-# The floors that stay may grow back to their full size.
 keep_off() {
-    rm -f "$RUN/watch.$1" "$RUN/raw.$1" "$RUN/since.$1" "$RUN/floored.$1"
+    rm -f "$RUN/watch.$1"
     any_mark || rm -f "$RUN/watch.token"
     grp "$1"
     [ -d "$G" ] && log "keep $1: off"
     grp_drop "$G"
-    floors_write
+    return 0
 }
 
 keep_drop_all() {
@@ -1080,14 +794,12 @@ keep_drop_all() {
 
 # keep_state <key>. KS: on, wait (the group is there, its process is not in it
 # yet), off, na (cannot be used here, see KEEP_WHY) or none (this phone has no
-# such process). KKB: what the group holds; KMIN: its floor, or its heap where
-# it keeps that; KRULE says which, floor or heap.
+# such process). KKB: what the group holds; KHEAP: its heap, which is what is
+# kept of it.
 keep_state() {
     KS=off
     KKB=
-    KMIN=
-    KRULE=floor
-    heap "$1" && KRULE=heap
+    KHEAP=
     if [ -n "$KEEP_WHY" ]; then
         KS=na
         return 0
@@ -1112,36 +824,213 @@ keep_state() {
     if [ "$k_in" = 1 ]; then KS=on; else KS=wait; fi
     first "$G/memory.current"
     kib "$VAL" && KKB=$KIB
-    if heap "$1"; then
-        # what it keeps is its heap
-        while read -r k v; do
-            [ "$k" = anon ] && kib "$v" && KMIN=$KIB
-        done 2>/dev/null <"$G/memory.stat"
-        return 0
-    fi
-    first "$G/memory.min"
-    v=$VAL
-    case $v in
-    max) KMIN=max ;;
-    *K) KMIN=${v%K} ;;
-    *) kib "$v" && KMIN=$KIB ;;
-    esac
+    while read -r k v; do
+        [ "$k" = anon ] && kib "$v" && KHEAP=$KIB
+    done 2>/dev/null <"$G/memory.stat"
     return 0
 }
 
-# ---------------------------------------------------------------- fifo
+# ------------------------------------------------------------------ rt
 
-# While an app is in front, Android can run its main thread and its render
-# thread as real-time threads (SCHED_FIFO, priority 1), so a frame does not
-# wait for a CPU behind the threads of other apps. The switch is Android's own,
-# in ActivityManagerService, and system_server reads it once, as it starts.
-# Set after that, the property waits for Android to start again: "soft" does
-# that on the running kernel. At boot post-fs-data.sh sets it before Android
-# starts. It is for every app in front, games too, and a real-time thread that
-# never rests keeps its CPU, so it is off unless switched on.
+# The threads that draw an animation of the system: the main thread and the
+# render thread of System UI and of the home app, and the three threads of
+# system_server that drive window animations. Each is made a real-time thread
+# at the lowest priority, SCHED_FIFO 1, as Android makes those of the app in
+# front where its own switch for that, sys.use_fifo_ui, is on. That switch
+# promotes an app only while it is in front: System UI drawing the status bar
+# over another app, and the home app animating while the app it opens takes
+# the front, queued for a CPU behind everything else, and system_server's
+# threads are never promoted. A thread they start is an ordinary one. The
+# program that sets them is native/rt.c.
+#
+# Android sets an app it promoted back to an ordinary thread as the app leaves
+# the front, so its own switch has to be off for these to stay real-time. It
+# is read as system_server starts: switched off later, it is still at work
+# until Android has started again. The watcher finds the threads of a process
+# that has started again and sets again any that something else set back.
 
-# FIFO_NOW: what the property says. FIFO_LIVE: what Android started with.
-# FIFO_STATE: on, off, or restart while the two differ.
+rt_avail() {
+    [ -f "$RT_BIN" ]
+}
+
+# rt_find <key> <pid>: RT_TIDS, the threads of that process that draw
+rt_find() {
+    RT_TIDS=
+    case $1 in
+    server) r_names="android.anim android.ui android.display" ;;
+    *)
+        RT_TIDS=$2
+        r_names=RenderThread
+        ;;
+    esac
+    for r_t in "$PROC/$2/task"/*; do
+        r_c=
+        read -r r_c 2>/dev/null <"$r_t/comm" || continue
+        case " $r_names " in *" $r_c "*) RT_TIDS="$RT_TIDS ${r_t##*/}" ;; esac
+    done
+}
+
+# rt_is <pid> <tid>: 0 when that thread is a real-time one, 1 when it is not,
+# 2 when it has ended. The policy is field 41 of its stat line.
+rt_is() {
+    r_s=
+    read -r r_s 2>/dev/null <"$PROC/$1/task/$2/stat" || return 2
+    r_s=${r_s##*) }
+    # shellcheck disable=SC2086
+    set -- $r_s
+    [ "${39}" = 1 ]
+}
+
+# rt_key <key>: makes the threads of its process real-time. They are found
+# anew for a process that is a new one, that lacks one (a render thread
+# starts with the first frame), or where one has ended; what was found is
+# noted as "pid tid...". RT_BACK counts those that were set back meanwhile.
+rt_key() {
+    r_k=$1
+    pids_of "$r_k"
+    r_pid=${PIDS%% *}
+    # none there: the note stays until a new one is found
+    [ -n "$r_pid" ] || return 0
+    r_was=
+    r_tids=
+    [ -f "$RUN/rt.$r_k" ] && read -r r_was r_tids 2>/dev/null <"$RUN/rt.$r_k"
+    r_want=2
+    [ "$r_k" = server ] && r_want=3
+    r_n=0
+    r_gone=0
+    r_off=
+    if [ "$r_was" = "$r_pid" ]; then
+        for r_t in $r_tids; do
+            rt_is "$r_pid" "$r_t"
+            case $? in
+            0) r_n=$((r_n + 1)) ;;
+            1)
+                r_n=$((r_n + 1))
+                r_off="$r_off $r_t"
+                ;;
+            *) r_gone=1 ;;
+            esac
+        done
+    fi
+    if [ "$r_was" != "$r_pid" ] || [ "$r_n" -lt "$r_want" ] || [ "$r_gone" = 1 ]; then
+        rt_find "$r_k" "$r_pid"
+        r_new=$RT_TIDS
+        r_off=
+        for r_t in $r_new; do
+            rt_is "$r_pid" "$r_t" && continue
+            r_off="$r_off $r_t"
+            case " $r_tids " in *" $r_t "*) [ "$r_was" = "$r_pid" ] && RT_BACK=$((RT_BACK + 1)) ;; esac
+        done
+        r_tids=$r_new
+    else
+        for r_t in $r_off; do RT_BACK=$((RT_BACK + 1)); done
+    fi
+    echo "$r_pid $r_tids" >"$RUN/rt.$r_k"
+    [ -n "$r_off" ] || return 0
+    chmod 755 "$RT_BIN" 2>/dev/null
+    # shellcheck disable=SC2086
+    if out=$("$RT_BIN" on $r_off 2>&1); then
+        [ "$r_was" = "$r_pid" ] || log "rt $r_k: real-time, threads$r_off of $r_pid"
+        return 0
+    fi
+    echo "$out" >"$RUN/rt.err"
+    log "rt $r_k: not set: $out"
+    return 1
+}
+
+# All of them, as the watcher does every second and then every 20 s.
+rt_pass() {
+    RT_BACK=0
+    r_ok=0
+    for r_key in $RT_KEYS; do rt_key "$r_key" || r_ok=1; done
+    [ "$r_ok" = 0 ] && rm -f "$RUN/rt.err"
+    [ "$RT_BACK" -gt 0 ] || return "$r_ok"
+    first "$RUN/rt.back"
+    is_num "$VAL" || VAL=0
+    [ "$VAL" = 0 ] && log "rt: threads were set back to ordinary ones, set again"
+    echo $((VAL + RT_BACK)) >"$RUN/rt.back"
+    return "$r_ok"
+}
+
+# "quiet" leaves starting the watcher to the caller.
+rt_on() {
+    rm -f "$RUN/rt.err"
+    rt_avail || return 1
+    fifo_state
+    [ "$FIFO_NOW" = 1 ] && fifo_set 0
+    : >"$RUN/watch.rt"
+    if ! rt_pass && [ -f "$RUN/rt.err" ]; then
+        rm -f "$RUN/watch.rt"
+        any_mark || rm -f "$RUN/watch.token"
+        return 1
+    fi
+    rt_count
+    log "rt: on, $RT_NOW of $RT_FOUND threads"
+    [ "$1" = quiet ] || watch_runs || watch_start
+    return 0
+}
+
+# Only threads of a process that is still the one they were found in go back.
+rt_off() {
+    rm -f "$RUN/watch.rt" "$RUN/rt.err"
+    for r_key in $RT_KEYS; do
+        r_was=
+        r_tids=
+        [ -f "$RUN/rt.$r_key" ] && read -r r_was r_tids 2>/dev/null <"$RUN/rt.$r_key"
+        rm -f "$RUN/rt.$r_key"
+        pids_of "$r_key"
+        [ -n "$r_tids" ] && [ "${PIDS%% *}" = "$r_was" ] || continue
+        # shellcheck disable=SC2086
+        "$RT_BIN" off $r_tids >/dev/null 2>&1
+    done
+    any_mark || rm -f "$RUN/watch.token"
+    log "rt: off"
+    return 0
+}
+
+# RT_FOUND, RT_NOW: the threads found, and how many of them are real-time
+rt_count() {
+    RT_FOUND=0
+    RT_NOW=0
+    for r_key in $RT_KEYS; do
+        r_was=
+        r_tids=
+        [ -f "$RUN/rt.$r_key" ] && read -r r_was r_tids 2>/dev/null <"$RUN/rt.$r_key"
+        for r_t in $r_tids; do
+            rt_is "$r_was" "$r_t"
+            r_rc=$?
+            [ "$r_rc" = 2 ] && continue
+            RT_FOUND=$((RT_FOUND + 1))
+            [ "$r_rc" = 0 ] && RT_NOW=$((RT_NOW + 1))
+        done
+    done
+}
+
+# RT_STATE: on; off; restart while Android runs with its own switch on; err
+# when a thread could not be set; na without the program (RT_WHY=build).
+# RT_BACKS: how often something set a thread back in this boot.
+rt_state() {
+    RT_WHY=
+    rt_count
+    first "$RUN/rt.back"
+    RT_BACKS=$VAL
+    is_num "$RT_BACKS" || RT_BACKS=0
+    if ! rt_avail; then
+        RT_STATE=na
+        RT_WHY=build
+    elif [ -f "$RUN/rt.err" ]; then
+        RT_STATE=err
+    elif [ ! -f "$RUN/watch.rt" ]; then
+        RT_STATE=off
+    else
+        fifo_state
+        if [ "$FIFO_LIVE" = 1 ]; then RT_STATE=restart; else RT_STATE=on; fi
+    fi
+    return 0
+}
+
+# Android's own switch. FIFO_NOW: what the property says. FIFO_LIVE: what
+# Android started with. FIFO_STATE: on, off, or restart while the two differ.
 fifo_state() {
     FIFO_NOW=0
     [ "$(getprop "$FIFO_PROP" 2>/dev/null)" = 1 ] && FIFO_NOW=1
@@ -1183,45 +1072,25 @@ fifo_set() {
     fifo_state
     [ "$FIFO_NOW" = "$1" ] || return 1
     if [ "$FIFO_STATE" = restart ]; then
-        log "fifo: property $1, in effect once Android starts again"
+        log "fifo: Android's own switch $1, in effect once Android starts again"
     else
-        log "fifo: property $1"
+        log "fifo: Android's own switch $1"
     fi
-}
-
-fifo_on() {
-    fifo_set 1
-}
-
-fifo_off() {
-    fifo_set 0
-}
-
-# Before Android starts. setprop would wait for init here while init waits for
-# this script, so the property is written the way root managers write theirs.
-fifo_early() {
-    for f_rp in resetprop /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop; do
-        command -v "$f_rp" >/dev/null 2>&1 || continue
-        "$f_rp" -n "$FIFO_PROP" 1 >/dev/null 2>&1 && log "fifo: property 1, before Android starts"
-        return 0
-    done
-    return 0
 }
 
 # ------------------------------------------------------------- watcher
 
-# Keeps every process that is switched on in its group and works out the
-# floors when they are due. It looks five times a second for its first three
-# minutes, so the floors come at their seconds, and every 20 s after that; a
-# look at a group that has its process starts no program. At boot it also sets
-# the groups up, early enough to catch System UI and Home as they start, and
-# asks system_server's boot cache back. "keep" is how a switch or an update
-# starts it: it only looks after the groups that are there, and applies nothing.
+# Keeps every process that is switched on in its group, and the threads that
+# draw real-time. It looks five times a second for its first three minutes,
+# the threads once a second, and at both every 20 s after that; a look at a
+# group that has its process starts no program. At boot it also sets the
+# groups up, early enough to catch System UI and Home as they start. "keep" is
+# how a switch or an update starts it: it only looks after what is there, and
+# applies nothing.
 watch() {
     load_conf
     [ ! -f "$PAUSE" ] || return 0
     watch_free
-    w_boot=0
     if [ "$1" != keep ]; then
         # only once it is known whether this Android does the same itself
         official_known
@@ -1233,23 +1102,21 @@ watch() {
         done
         if [ "$OFFICIAL" = 1 ]; then
             keep_drop_all
-            return 0
+        else
+            home_app
+            for d in $KEEP; do
+                wanted "$d" || continue
+                grp "$d"
+                grp_setup "$G" || continue
+                grp_rule "$d"
+                : >"$RUN/watch.$d"
+                place "$d"
+            done
+            legacy_drop
         fi
-        home_app
-        for d in $KEEP; do
-            wanted "$d" || continue
-            grp "$d"
-            grp_setup "$G" || continue
-            grp_rule "$d"
-            : >"$RUN/watch.$d"
-            place "$d"
-        done
-        legacy_drop
-        floors_begin
-        w_boot=1
+        if [ "$RT" = 1 ] && rt_avail; then : >"$RUN/watch.rt"; fi
     fi
     any_mark || return 0
-    [ -f "$RUN/floor.start" ] || floors_begin
     token=$$
     echo "$token" >"$RUN/watch.token"
     log "watcher: started"
@@ -1262,7 +1129,6 @@ watch() {
     w_left=${WATCH_ROUNDS:-900}
     w_slow=0
     w_home=0
-    w_done=
     i=0
     while first "$RUN/watch.token" && [ "$VAL" = "$token" ]; do
         any_mark || return 0
@@ -1282,31 +1148,15 @@ watch() {
             done
         done
         w_home=0
-        if [ "$w_boot" = 1 ] && [ ! -f "$RUN/boot.reclaimed" ]; then
-            if [ -z "$w_done" ]; then
-                # asked every 5 s
-                case $w_left:$((i % 25)) in 0:* | *:0)
-                    if [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ]; then
-                        uptime_s
-                        w_done=$UP
-                    fi
-                    ;;
-                esac
-            else
-                uptime_s
-                if [ $((UP - w_done)) -ge "${BOOT_RECLAIM_AFTER:-10}" ]; then
-                    : >"$RUN/boot.reclaimed"
-                    boot_reclaim
-                fi
-            fi
+        # a thread that could not be set is left to the next switch
+        if [ -f "$RUN/watch.rt" ] && [ ! -f "$RUN/rt.err" ]; then
+            case $w_left:$((i % 5)) in 0:* | *:0) rt_pass ;; esac
         fi
         if [ "$w_left" -gt 0 ]; then
-            [ $((i % 5)) = 0 ] && floors
             i=$((i + 1))
             w_left=$((w_left - 1))
             sleep "${WATCH_FAST:-0.2}" 2>/dev/null || sleep 1
         else
-            floors
             [ -n "$WATCH_ONCE" ] && return 0
             sleep 20
             # the default home app can change; asked every five minutes
@@ -1325,6 +1175,7 @@ watch() {
 takeover() {
     [ ! -f "$PAUSE" ] || return 0
     load_conf
+    retired_undo
     if [ "$KV" = 1 ] && kv_stale; then kv_on; fi
     legacy_drop
     any_mark || return 0
@@ -1338,24 +1189,27 @@ takeover() {
 apply() {
     load_conf
     kv_guard
+    retired_undo
     if [ "$GPU" = 1 ]; then gpu_on; fi
     if [ "$KV" = 1 ]; then kv_on; fi
-    if [ "$RESERVE" = 1 ]; then reserve_on; fi
-    if [ "$SC" = 1 ]; then sc_on; fi
-    if [ "$FIFO" = 1 ]; then fifo_on; fi
-    [ "$1" = boot ] && return 0
+    if [ "$1" = boot ]; then
+        if [ "$RT" = 1 ]; then rt_on quiet; fi
+        return 0
+    fi
     official_check
     [ -n "$OFFICIAL" ] || official_known
     if [ "$OFFICIAL" = 1 ]; then
         keep_drop_all
-        return 0
+    else
+        # a watcher of an older version would put the apps back into its own group
+        any_group && echo stop >"$RUN/watch.token"
+        for d in $KEEP; do
+            if wanted "$d"; then keep_on "$d" quiet; fi
+        done
+        legacy_drop
     fi
-    # a watcher of an older version would put the apps back into its own group
-    any_group && echo stop >"$RUN/watch.token"
-    for d in $KEEP; do
-        if wanted "$d"; then keep_on "$d" quiet; fi
-    done
-    legacy_drop
+    # after the restarts: the threads of the new processes
+    if [ "$RT" = 1 ]; then rt_on quiet; fi
     any_mark && watch_start
     return 0
 }
@@ -1364,24 +1218,25 @@ status() {
     load_conf
     kv_guard
     watch_revive
-    sc_revive
-    sc_state
     gpu_state
     kv_state
-    reserve_state
-    fifo_state
+    rt_state
     official_known
     KEEP_WHY=
     keep_avail || KEEP_WHY=controller
     [ "$OFFICIAL" = 1 ] && KEEP_WHY=official
     paused=0
     [ -f "$PAUSE" ] && paused=1
-    echo "api=7"
+    echo "api=8"
     echo "version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "build=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "paused=$paused"
-    echo "fifo=$FIFO"
-    echo "fifo_state=$FIFO_STATE"
+    echo "rt=$RT"
+    echo "rt_state=$RT_STATE"
+    echo "rt_why=$RT_WHY"
+    echo "rt_found=$RT_FOUND"
+    echo "rt_now=$RT_NOW"
+    echo "rt_back=$RT_BACKS"
     echo "gpu=$GPU"
     echo "gpu_state=$GPU_STATE"
     echo "gpu_why=$GPU_WHY"
@@ -1393,19 +1248,7 @@ status() {
     echo "kvmalloc_seen=$KV_SEEN"
     echo "kvmalloc_changed=$KV_CHANGED"
     echo "watcher=$WATCHER"
-    echo "reserve=$RESERVE"
-    echo "reserve_state=$RES_STATE"
-    echo "reserve_now=$RES_NOW"
-    echo "reserve_stock=$RES_STOCK"
-    echo "shaderc=$SC"
-    echo "shaderc_state=$SC_STATE"
-    echo "shaderc_why=$SC_WHY"
-    echo "shaderc_kb=$SC_KB"
     echo "keep_why=$KEEP_WHY"
-    mem_total
-    echo "mem_total_kb=$MEMKB"
-    # the most all floors may come to together
-    if [ -n "$MEMKB" ]; then echo "keep_cap_kb=$((MEMKB / 100 * CAP_PCT))"; else echo "keep_cap_kb="; fi
     home_app
     echo "home_app=$HOMEAPP"
     for d in $KEEP; do
@@ -1414,8 +1257,7 @@ status() {
         echo "$d=$w"
         echo "${d}_state=$KS"
         echo "${d}_kb=$KKB"
-        echo "${d}_min_kb=$KMIN"
-        echo "${d}_rule=$KRULE"
+        echo "${d}_heap_kb=$KHEAP"
     done
 }
 
@@ -1428,11 +1270,9 @@ set)
     kv_guard
     case $3 in 0 | 1) ;; *) echo "error=value" && exit 1 ;; esac
     case $2 in
-    fifo) FIFO=$3 && fn=fifo ;;
+    rt) RT=$3 && fn=rt ;;
     gpu) GPU=$3 && fn=gpu ;;
     kvmalloc) KV=$3 && fn=kv ;;
-    reserve) RESERVE=$3 && fn=reserve ;;
-    shaderc) SC=$3 && fn=sc ;;
     ui | home | server) eval "K_$2=\$3" && fn="keep" ;;
     *) echo "error=name" && exit 1 ;;
     esac
@@ -1461,14 +1301,6 @@ softnow)
     sleep "$SOFT_AFTER" 2>/dev/null
     am restart >/dev/null 2>&1
     ;;
-early)
-    # post-fs-data. A start that did not finish leaves the phone as it is,
-    # as "guard" finds a moment later.
-    [ -f "$PAUSE" ] && exit 0
-    [ -f "$GUARD" ] && exit 0
-    load_conf
-    if [ "$FIFO" = 1 ]; then fifo_early; fi
-    ;;
 watch) watch "$2" ;;
 takeover) takeover ;;
 kvheld)
@@ -1492,7 +1324,7 @@ guard)
 settled) rm -f "$GUARD" ;;
 log) tail -n "${2:-50}" "$LOG" 2>/dev/null ;;
 *)
-    echo "usage: dejank.sh status | set <fifo|gpu|kvmalloc|reserve|shaderc|ui|home|server> <0|1> | apply | resume | soft | log [lines]"
+    echo "usage: dejank.sh status | set <rt|gpu|kvmalloc|ui|home|server> <0|1> | apply | resume | soft | log [lines]"
     exit 1
     ;;
 esac

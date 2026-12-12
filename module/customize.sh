@@ -22,7 +22,7 @@ if [ -f "$APK" ]; then
     esac
 fi
 # the one program in the zip
-chmod 755 "$MODPATH/bin/hold" 2>/dev/null
+chmod 755 "$MODPATH/bin/rt" 2>/dev/null
 # an update takes over what the version before it keeps in RAM
 sh "$MODPATH/dejank.sh" takeover >/dev/null 2>&1 || true
 ui_print "- Give Dejank root, open it and tap Apply. No reboot needed."

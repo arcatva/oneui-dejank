@@ -385,7 +385,10 @@ private fun ColumnScope.Detail(
     }
 }
 
-/** One sentence, the switch, and the way to start Android again while it waits for that. */
+/**
+ * One sentence, the switch, the way to start Android again while it needs
+ * that, and whether something set the threads back.
+ */
 @Composable
 private fun ColumnScope.ThreadDetail(
     status: Status,
@@ -397,7 +400,7 @@ private fun ColumnScope.ThreadDetail(
     Hint(stringResource(Group.THREAD.about), Modifier.padding(horizontal = 8.dp))
     FixRows(Group.THREAD.fixes, status, busy, actions)
     if (alone && status.needsRestart) RestartBanner(busy, ask, actions)
-    Hint(stringResource(R.string.fifo_note), Modifier.padding(horizontal = 8.dp))
+    status.rtBackNote()?.let { Hint(it.text(), Modifier.padding(horizontal = 8.dp)) }
 }
 
 /** One sentence and a switch for each fix. */
@@ -407,16 +410,17 @@ private fun ColumnScope.AllocDetail(status: Status, busy: Boolean, actions: Acti
     FixRows(Group.ALLOC.fixes, status, busy, actions)
 }
 
-/** A switch per fix. Under its name: what it does, or what is wrong with it. */
+/** A switch per fix. Under its name: what is wrong with it, how much is at work, or what it does. */
 @Composable
 private fun FixRows(fixes: List<Fix>, status: Status, busy: Boolean, actions: Actions) {
     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
         fixes.forEachIndexed { i, fix ->
             val usable = status.state(fix) != FixState.NA
             val note = status.note(fix)
+            val summary = if (fix == Fix.RT) status.rtSummary() else null
             SwitchRow(
                 title = stringResource(fix.title),
-                summary = note?.text() ?: stringResource(fix.role),
+                summary = note?.text() ?: summary?.text() ?: stringResource(fix.role),
                 summaryColor = if (note != null) status.tone(fix).color() else MaterialTheme.colorScheme.onSurfaceVariant,
                 checked = usable && status.wanted(fix),
                 enabled = usable && !busy,
@@ -455,20 +459,6 @@ private fun ColumnScope.KeepDetail(status: Status, busy: Boolean, ask: (Int, () 
     }
     KeepGroup(stringResource(R.string.keep_apps), Keep.entries.filter { it.restarts }, status, busy, ask, actions)
     KeepGroup(stringResource(R.string.keep_system), Keep.entries.filter { !it.restarts }, status, busy, ask, actions)
-    Section(stringResource(R.string.keep_gpu)) {
-        val fix = Fix.SHADERC
-        val usable = status.state(fix) != FixState.NA
-        SwitchRow(
-            title = stringResource(fix.title),
-            summary = stringResource(fix.role),
-            value = status.shadercValue()?.text(),
-            valueColor = status.tone(fix).color(),
-            checked = usable && status.wanted(fix),
-            enabled = usable && !busy,
-            onToggle = { actions.set(fix.key, it) },
-            shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
-        )
-    }
 }
 
 /** A named stack of switches. */
@@ -502,7 +492,6 @@ private fun KeepGroup(
                 title = stringResource(keep.title),
                 summary = stringResource(keep.role),
                 value = status.value(keep)?.text(),
-                valueLabel = status.rule(keep)?.text(),
                 valueColor = status.tone(keep).color(),
                 checked = usable && kept.wanted,
                 enabled = usable && !busy,
@@ -519,11 +508,7 @@ private fun KeepGroup(
     }
 }
 
-/**
- * One switch: its name, one line under it, and at most a number or a word
- * beside it. [valueLabel] says in a word what the number is and stands over
- * it, so that the two together are no wider than the number.
- */
+/** One switch: its name, one line under it, and at most a number or a word beside it. */
 @Composable
 internal fun SwitchRow(
     title: String,
@@ -534,7 +519,6 @@ internal fun SwitchRow(
     shapes: ListItemShapes,
     summaryColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     value: String? = null,
-    valueLabel: String? = null,
     valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val supporting: (@Composable () -> Unit)? =
@@ -551,18 +535,7 @@ internal fun SwitchRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // tight on purpose: on a narrow cover screen with large text the name needs the room
                 if (value != null) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        if (valueLabel != null) {
-                            Text(
-                                valueLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor, maxLines = 1, softWrap = false)
-                    }
+                    Text(value, style = MaterialTheme.typography.labelLarge, color = valueColor, maxLines = 1, softWrap = false)
                     Spacer(Modifier.width(8.dp))
                 }
                 Switch(checked = checked, onCheckedChange = onToggle, enabled = enabled)

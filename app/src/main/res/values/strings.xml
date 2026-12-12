@@ -13,7 +13,7 @@
     <string name="group_thread">UI threads</string>
     <string name="group_keep">Kept in RAM</string>
     <string name="group_alloc">Memory allocation</string>
-    <string name="thread_promise">The app in front does not queue for a CPU</string>
+    <string name="thread_promise">System animations do not queue for a CPU</string>
     <string name="keep_promise">UI processes are not swapped out</string>
     <string name="alloc_promise">Allocations do not wait for reclaim</string>
     <plurals name="switches_on">
@@ -29,10 +29,17 @@
     <string name="failed">Failed</string>
     <string name="built_in">Built in</string>
 
-    <string name="fifo_title">Real-time scheduling</string>
-    <string name="fifo_role" translatable="false">sys.use_fifo_ui</string>
-    <string name="thread_about">The main and render threads of the app in front run as real-time threads and no longer queue for a CPU behind background threads.</string>
-    <string name="fifo_note">Built into Android, off by default. Applies to every app in front and may use more power.</string>
+    <string name="rt_title">Real-time scheduling</string>
+    <string name="rt_role">Home, System UI, system_server</string>
+    <plurals name="rt_threads">
+        <item quantity="one">%d thread is real-time</item>
+        <item quantity="other">%d threads are real-time</item>
+    </plurals>
+    <plurals name="rt_back">
+        <item quantity="one">Set back to ordinary threads %d time by something else, and set again.</item>
+        <item quantity="other">Set back to ordinary threads %d times by something else, and set again.</item>
+    </plurals>
+    <string name="thread_about">The threads that draw the animations of the home screen, System UI and system_server run as real-time threads and no longer queue for a CPU behind other apps.</string>
     <string name="soft_title">Takes effect after a soft restart</string>
     <string name="soft_text">All apps close during the restart.</string>
 
@@ -50,17 +57,13 @@
     <string name="kvmalloc_na_builtin">Built into this kernel</string>
     <string name="kvmalloc_err_reboot">Turned off: the device restarted after it was enabled</string>
 
-    <string name="reserve_title">Reclaim watermark</string>
-    <string name="reserve_role">Background reclaim starts at about 3% free memory instead of under 1%</string>
-    <string name="reserve_na">Not supported by this kernel</string>
+    <string name="kernel_na">Not supported by this kernel</string>
 
     <plurals name="kept_items">
         <item quantity="one">kept in RAM, %d item</item>
         <item quantity="other">kept in RAM, %d items</item>
     </plurals>
-    <string name="kept_heap">Heap</string>
-    <string name="kept_floor">Floor</string>
-    <string name="keep_about">System UI and the home app keep their heap out of swap. system_server keeps a memory floor.</string>
+    <string name="keep_about">The heap of these processes is never swapped out.</string>
     <string name="keep_na_official">Built into this version of Android</string>
     <string name="keep_na_controller">Not supported by this kernel</string>
     <string name="keep_apps">Apps</string>
@@ -71,9 +74,6 @@
     <string name="keep_home_role">Home screen and recents</string>
     <string name="keep_server" translatable="false">system_server</string>
     <string name="keep_server_role">Window management and input</string>
-    <string name="keep_gpu">GPU driver</string>
-    <string name="shaderc_title">Shader compiler</string>
-    <string name="shaderc_role" translatable="false">libllvm-qgl.so</string>
     <string name="kept_wait">Waiting</string>
     <string name="kept_none">Not found</string>
 
