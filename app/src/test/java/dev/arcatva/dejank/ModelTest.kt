@@ -214,7 +214,7 @@ class ModelTest {
         // why is said once above the switches, not three times beside them
         assertNull(s.value(Keep.UI))
         assertFalse(s.anyPending)
-        assertEquals(2, s.working)
+        assertEquals(3, s.working)
         val old = status("keep_why" to "controller", "ui_state" to "na", "home_state" to "na")
         assertEquals(lineOf(R.string.not_supported), old.short(Group.KEEP))
         assertEquals(lineOf(R.string.keep_na_controller), old.keepReason())
@@ -239,7 +239,7 @@ class ModelTest {
         assertEquals(lineOf(R.string.gpu_err), refused.note(Fix.GPU))
         assertEquals(lineOf(R.string.failed), refused.short(Group.ALLOC))
         assertEquals(Tone.BAD, refused.tone(Group.ALLOC))
-        assertEquals(3, refused.working)
+        assertEquals(4, refused.working)
     }
 
     @Test
@@ -249,7 +249,7 @@ class ModelTest {
         assertNull(on.note(Fix.KVMALLOC))
         assertEquals(Tone.GOOD, on.tone(Fix.KVMALLOC))
         assertEquals(countOf(R.plurals.switches_on, 2), on.short(Group.ALLOC))
-        assertEquals(5, on.working)
+        assertEquals(6, on.working)
         val alone = status("gpu" to "0", "gpu_state" to "off", "kvmalloc" to "1", "kvmalloc_state" to "on")
         assertEquals(countOf(R.plurals.switches_on, 1), alone.short(Group.ALLOC))
         assertEquals(Tone.GOOD, alone.tone(Group.ALLOC))
@@ -287,7 +287,7 @@ class ModelTest {
         assertEquals(lineOf(R.string.off), s.short(Group.ALLOC))
         assertEquals(Tone.IDLE, s.tone(Fix.GPU))
         assertFalse(s.anyPending)
-        assertEquals(3, s.working)
+        assertEquals(4, s.working)
         val threads = status("rt" to "0", "rt_state" to "off", "rt_found" to "0", "rt_now" to "0", "hint" to "0", "hint_state" to "off")
         assertEquals(lineOf(R.string.off), threads.short(Group.THREAD))
         assertEquals(Tone.IDLE, threads.tone(Group.THREAD))
@@ -296,7 +296,7 @@ class ModelTest {
         val none = status("ui" to "0", "ui_state" to "off", "home" to "0", "home_state" to "off")
         assertEquals(lineOf(R.string.off), none.short(Group.KEEP))
         assertEquals(Tone.IDLE, none.tone(Group.KEEP))
-        assertEquals(2, none.working)
+        assertEquals(3, none.working)
     }
 
     @Test
