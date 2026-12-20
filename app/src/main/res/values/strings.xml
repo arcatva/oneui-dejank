@@ -43,7 +43,7 @@
     <string name="hint_title">Skip composition boost</string>
     <string name="hint_role">Display service no longer waits on the perf service</string>
     <string name="hint_na_unused">Not sent by this display service</string>
-    <string name="hint_na_used">Used by this chip's perf configuration</string>
+    <string name="hint_na_used">Used by the perf configuration of this chip</string>
     <string name="soft_title">Takes effect after a soft restart</string>
     <string name="soft_text">All apps close during the restart.</string>
 
