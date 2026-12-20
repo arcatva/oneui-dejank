@@ -8,7 +8,9 @@ T=$(mktemp -d /tmp/dejank.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
 export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
-export HW=$T/vendor/bin/hw PERF_DIRS=$T/vendor/etc/perf STOCK_PROPS=$T/vendor/build.prop
+export HW=$T/vendor/bin/hw PERF_DIRS=$T/vendor/etc/perf HINT_SCRIPT=$T/vendor/bin/init.qti.display_boot.sh HINT_POLL=0.05 HINT_WAIT=40
+BUILDPROP=$T/vendor/build.prop
+export STOCK_FILES="$BUILDPROP $HINT_SCRIPT"
 export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 SOFT_AFTER=0 FREE= BACK= REVIVE=0 T
 KO=$T/mod/kmod/kgsl_nowait-android16-6.12.ko
 KVKO=$T/mod/kmod/kvmalloc_nowait-android16-6.12.ko
@@ -30,12 +32,24 @@ phone() {
     cp "$SRC"/*.sh "$SRC"/module.prop "$T/mod/"
     : >"$KO"
     : >"$KVKO"
-    # Qualcomm's display service, running since boot, and the perf service's
-    # configuration of its request: switched off for this chip
+    # Qualcomm's display service, running since boot; the script that set its
+    # request on during boot, for each chip as on the Fold8; and the perf
+    # service's configuration of that request: switched off for this chip
     mkdir -p "$HW" "$PERF_DIRS" "$T/props"
     : >"$HW/$COMPOSER"
     : >"$HW/vendor.qti.hardware.display.allocator-service"
-    echo "$HINT_PROP=1" >"$STOCK_PROPS"
+    echo "ro.vendor.qti.soc_name=canoe" >"$BUILDPROP"
+    {
+        echo 'case "$target" in'
+        echo '    "canoe")'
+        echo "        setprop $HINT_PROP 1"
+        echo '        ;;'
+        echo '    "sun")'
+        echo "        setprop $HINT_PROP 1"
+        echo '        ;;'
+        echo 'esac'
+    } >"$HINT_SCRIPT"
+    echo stopped >"$T/props/init.svc.qti_display_boot"
     echo canoe >"$T/props/ro.board.platform"
     perf_cfg false "canoe,alor"
     # the program that sets threads real-time: here it writes the policy into
@@ -652,7 +666,7 @@ not_called "Android's own switch is left alone when it is off" "setprop"
 ctl watch keep
 called "set again" "rt on 105"
 has "counted" "$(ctl status)" "rt_back=1"
-logged "logged once" "rt: threads were set back to ordinary ones, set again"
+logged "logged, which thread" "rt ui: RenderThread (105) had been set back to an ordinary thread, set again"
 : >"$T/calls"
 ctl watch keep
 not_called "what is real-time is left alone" "rt"
@@ -742,10 +756,20 @@ ctl watch
 not_called "switched off, nothing is set" "rt"
 
 # ---------------------------------------------------------- the display service's request
-# early in boot, before the display service has started: in effect at once
+# early in boot: once Qualcomm's script has set the request on, before the
+# display service starts and reads it
 phone
 rm -f "$T/pids/$COMPOSER"
+: >"$T/props/$HINT_PROP"
+echo running >"$T/props/init.svc.qti_display_boot"
 ctl early
+sleep 0.3
+not_called "not before the vendor has set it" "setprop $HINT_PROP"
+echo 1 >"$T/props/$HINT_PROP"
+sleep 0.3
+not_called "nor while its script still runs" "setprop $HINT_PROP"
+echo stopped >"$T/props/init.svc.qti_display_boot"
+sleep 0.5
 called "early: off in the display service" "setprop $HINT_PROP 0"
 native "$COMPOSER" 40
 S=$(ctl status)
@@ -793,12 +817,29 @@ mkdir -p "$DATA" && : >"$DATA/paused"
 ctl early
 not_called "paused" "setprop"
 
-# set by hand before: the vendor's value is the phone's own
+# set by hand before: the value the vendor's boot script sets is the phone's own
 phone
 echo 0 >"$T/props/$HINT_PROP"
 has "on, by hand" "$(ctl status)" "hint_state=on"
 ctl set hint 0 >/dev/null
 called "back to the vendor's value" "setprop $HINT_PROP 1"
+# a script that sets different values on different chips says nothing
+phone
+echo 0 >"$T/props/$HINT_PROP"
+sed -i "0,/ 1\$/s// 0/" "$HINT_SCRIPT"
+has "not known: what there is now" "$(ctl status)" "hint_why=unused"
+# the vendor never set it on this chip: nothing to do, and nothing to wait for for ever
+phone
+rm -f "$T/pids/$COMPOSER"
+: >"$T/props/$HINT_PROP"
+echo running >"$T/props/init.svc.qti_display_boot"
+export HINT_WAIT=4
+ctl early
+echo stopped >"$T/props/init.svc.qti_display_boot"
+sleep 0.6
+export HINT_WAIT=40
+not_called "nothing set" "setprop"
+has "not needed" "$(ctl status)" "hint_why=unused"
 
 # the perf service acts on the request on this chip: left alone
 phone
@@ -825,13 +866,14 @@ has "nor none at all" "$(ctl status)" "hint_state=off"
 # the display service does not send it: nothing to do
 phone
 echo 0 >"$T/props/$HINT_PROP"
-echo "$HINT_PROP=0" >"$STOCK_PROPS"
+echo "$HINT_PROP=0" >"$BUILDPROP"
+: >"$HINT_SCRIPT"
 S=$(ctl status)
 has "not needed" "$S" "hint_state=na"
 has "says why" "$S" "hint_why=unused"
 phone
 : >"$T/props/$HINT_PROP"
-: >"$STOCK_PROPS"
+: >"$HINT_SCRIPT"
 has "a display service without the setting" "$(ctl status)" "hint_why=unused"
 
 # ---------------------------------------------------------- kept in RAM

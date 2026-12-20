@@ -81,7 +81,11 @@ HINT_STOCK=$RUN/hint.stock # the phone's own value, once this script has changed
 HINT_MARK=$RUN/hint.live   # the display service's pid and what it started with, while the property says otherwise
 HW=${HW:-/vendor/bin/hw}
 PERF_DIRS=${PERF_DIRS-"/vendor/etc/perf /odm/etc/perf"}
-STOCK_PROPS=${STOCK_PROPS-"/vendor/build.prop /vendor/default.prop /odm/etc/build.prop /vendor/odm/etc/build.prop"}
+HINT_SCRIPT=${HINT_SCRIPT:-/vendor/bin/init.qti.display_boot.sh} # where Qualcomm sets it during boot
+HINT_SVC=qti_display_boot                                         # and the service that runs that
+HINT_WAIT=${HINT_WAIT:-1200}                                       # rounds to wait for it at boot
+HINT_POLL=${HINT_POLL:-0.05}                                       # s a round
+STOCK_FILES=${STOCK_FILES-"/vendor/build.prop /vendor/default.prop /odm/etc/build.prop /vendor/odm/etc/build.prop $HINT_SCRIPT"}
 SOFT_AFTER=${SOFT_AFTER:-1}
 SYSTEMUI=com.android.systemui
 HOME_FALLBACK=com.sec.android.app.launcher
@@ -911,6 +915,7 @@ rt_key() {
     r_n=0
     r_gone=0
     r_off=
+    r_back=
     if [ "$r_was" = "$r_pid" ]; then
         for r_t in $r_tids; do
             rt_is "$r_pid" "$r_t"
@@ -931,11 +936,11 @@ rt_key() {
         for r_t in $r_new; do
             rt_is "$r_pid" "$r_t" && continue
             r_off="$r_off $r_t"
-            case " $r_tids " in *" $r_t "*) [ "$r_was" = "$r_pid" ] && RT_BACK=$((RT_BACK + 1)) ;; esac
+            case " $r_tids " in *" $r_t "*) [ "$r_was" = "$r_pid" ] && r_back="$r_back $r_t" ;; esac
         done
         r_tids=$r_new
     else
-        for r_t in $r_off; do RT_BACK=$((RT_BACK + 1)); done
+        r_back=$r_off
     fi
     echo "$r_pid $r_tids" >"$RUN/rt.$r_k"
     [ -n "$r_off" ] || return 0
@@ -943,6 +948,12 @@ rt_key() {
     # shellcheck disable=SC2086
     if out=$("$RT_BIN" on $r_off 2>&1); then
         [ "$r_was" = "$r_pid" ] || log "rt $r_k: real-time, threads$r_off of $r_pid"
+        # who set it back is not known here; when and which thread are
+        for r_t in $r_back; do
+            RT_BACK=$((RT_BACK + 1))
+            first "$PROC/$r_pid/task/$r_t/comm"
+            log "rt $r_k: $VAL ($r_t) had been set back to an ordinary thread, set again"
+        done
         return 0
     fi
     echo "$out" >"$RUN/rt.err"
@@ -959,7 +970,6 @@ rt_pass() {
     [ "$RT_BACK" -gt 0 ] || return "$r_ok"
     first "$RUN/rt.back"
     is_num "$VAL" || VAL=0
-    [ "$VAL" = 0 ] && log "rt: threads were set back to ordinary ones, set again"
     echo $((VAL + RT_BACK)) >"$RUN/rt.back"
     return "$r_ok"
 }
@@ -1145,18 +1155,34 @@ hint_used() {
     echo "$HINT_USED" >"$RUN/hint.used"
 }
 
-# H_STOCK: the phone's own value. The one this script replaced in this boot,
-# or else the one in the vendor's property files, or else the one now.
+# H_STOCK: the phone's own value. The one this script replaced in this boot;
+# none while the property is not set; or else the one the vendor's property
+# files or boot script set, where they set one value only; or else the one now.
 hint_stock() {
     first "$HINT_STOCK"
     H_STOCK=$VAL
     [ -n "$H_STOCK" ] && return 0
-    for h_f in $STOCK_PROPS; do
-        h_v=$(sed -n "s/^$HINT_PROP=//p" "$h_f" 2>/dev/null | tail -n 1)
+    # not set at all: the vendor did not set it either
+    [ -n "$H_NOW" ] || return 0
+    for h_f in $STOCK_FILES; do
+        h_v=$(sed -n -e "s/^$HINT_PROP=//p" \
+            -e "s/^[[:space:]]*setprop[[:space:]][[:space:]]*$HINT_PROP[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p" \
+            "$h_f" 2>/dev/null | sort -u)
+        case $h_v in *"
+"*) h_v= ;; esac
         [ -n "$h_v" ] && H_STOCK=$h_v
     done
     [ -n "$H_STOCK" ] || H_STOCK=$H_NOW
     return 0
+}
+
+# Done once Qualcomm's boot script, where there is one, has set the property.
+# It runs as Android starts, after the module's early script and a moment
+# before the display service, which reads the property once.
+hint_vendor_done() {
+    [ -n "$(getprop "$HINT_PROP" 2>/dev/null)" ] || return 1
+    [ -f "$HINT_SCRIPT" ] || return 0
+    [ "$(getprop "init.svc.$HINT_SVC" 2>/dev/null)" = stopped ]
 }
 
 # HINT_STATE: on; off; restart while the display service runs with another
@@ -1456,8 +1482,19 @@ early)
     # before Android starts: what its services read only once, as they start
     load_conf
     [ -f "$PAUSE" ] && exit 0
-    if [ "$HINT" = 1 ]; then hint_on; fi
+    if [ "$HINT" = 1 ]; then
+        if hint_vendor_done; then hint_on; else detach hintwait; fi
+    fi
     exit 0
+    ;;
+hintwait)
+    # until the vendor has set the property, then before the display service reads it
+    w=0
+    while ! hint_vendor_done && [ "$w" -lt "$HINT_WAIT" ]; do
+        sleep "$HINT_POLL" 2>/dev/null || sleep 1
+        w=$((w + 1))
+    done
+    hint_on
     ;;
 soft)
     hint_state
