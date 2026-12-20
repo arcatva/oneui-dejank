@@ -10,10 +10,10 @@
         <item quantity="other">%d fixes active</item>
     </plurals>
 
-    <string name="group_thread">UI threads</string>
+    <string name="group_thread">Render path</string>
     <string name="group_keep">Kept in RAM</string>
     <string name="group_alloc">Memory allocation</string>
-    <string name="thread_promise">System animations do not queue for a CPU</string>
+    <string name="thread_promise">System animations do not queue or wait</string>
     <string name="keep_promise">UI processes are not swapped out</string>
     <string name="alloc_promise">Allocations do not wait for reclaim</string>
     <plurals name="switches_on">
@@ -39,7 +39,11 @@
         <item quantity="one">Set back to ordinary threads %d time by something else, and set again.</item>
         <item quantity="other">Set back to ordinary threads %d times by something else, and set again.</item>
     </plurals>
-    <string name="thread_about">The threads that draw the animations of the home screen, System UI and system_server run as real-time threads and no longer queue for a CPU behind other apps.</string>
+    <string name="thread_about">The threads that draw the animations of the home screen, System UI and system_server run as real-time threads and no longer queue for a CPU behind other apps. The display service no longer waits for the perf service as it composes a frame.</string>
+    <string name="hint_title">Skip composition boost</string>
+    <string name="hint_role">Display service no longer waits on the perf service</string>
+    <string name="hint_na_unused">Not sent by this display service</string>
+    <string name="hint_na_used">Used by this chip's perf configuration</string>
     <string name="soft_title">Takes effect after a soft restart</string>
     <string name="soft_text">All apps close during the restart.</string>
 

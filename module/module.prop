@@ -1,7 +1,7 @@
 id=oneui-dejank
 name=One UI Dejank
-version=v0.2.0-beta16
-versionCode=18
+version=v1.0.0-rc1
+versionCode=19
 author=arcatva
-description=Fixes for animation stutter on One UI (Snapdragon): real-time threads for the system's animations, the processes that draw them kept in RAM, and GPU memory without waiting. The switches are in the Dejank app.
+description=Fixes for animation stutter on One UI (Snapdragon): real-time threads for the system's animations, no wait on the perf service while composing, the UI's heap kept in RAM, and memory allocation without waiting. The switches are in the Dejank app.
 updateJson=https://raw.githubusercontent.com/arcatva/oneui-dejank/main/update.json

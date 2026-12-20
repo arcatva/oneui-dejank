@@ -3,7 +3,7 @@ package dev.arcatva.dejank
 import java.util.Locale
 
 /** The version of dejank.sh's status output this app understands. */
-const val EXPECTED_API = 8
+const val EXPECTED_API = 9
 
 enum class ThemeChoice(val label: Int) {
     DARK(R.string.theme_dark),
@@ -60,6 +60,9 @@ fun countOf(id: Int, quantity: Int, vararg args: Any): Line = Line(id, listOf<An
 enum class Fix(val key: String, val title: Int, val role: Int) {
     /** The threads that draw the system's animations as real-time threads. */
     RT("rt", R.string.rt_title, R.string.rt_role),
+
+    /** Qualcomm's display service no longer waits for the perf service on each frame. */
+    HINT("hint", R.string.hint_title, R.string.hint_role),
     GPU("gpu", R.string.gpu_title, R.string.gpu_role),
     KVMALLOC("kvmalloc", R.string.kvmalloc_title, R.string.kvmalloc_role),
 }
@@ -119,7 +122,7 @@ data class Kept(
  * it is for.
  */
 enum class Group(val title: Int, val icon: Int, val promise: Int, val about: Int, val fixes: List<Fix>) {
-    THREAD(R.string.group_thread, R.drawable.ic_thread, R.string.thread_promise, R.string.thread_about, listOf(Fix.RT)),
+    THREAD(R.string.group_thread, R.drawable.ic_thread, R.string.thread_promise, R.string.thread_about, listOf(Fix.RT, Fix.HINT)),
 
     /** The processes of [Keep]. */
     KEEP(R.string.group_keep, R.drawable.ic_keep, R.string.keep_promise, R.string.keep_about, emptyList()),
@@ -140,6 +143,8 @@ data class Status(
     val gpuSeries: String = "",
     /** Why the hook into kvmalloc is not on: "builtin", "kernel", "hook", "insmod", "reboot", or empty. */
     val kvmallocWhy: String = "",
+    /** Why the display service's request is left alone: "unused" (it is not sent), "used" (the perf service acts on it), or empty. */
+    val hintWhy: String = "",
     /** Why nothing can be kept in RAM here: "official" (Android does it itself), "controller", or empty. */
     val keepWhy: String = "",
     /** The threads that draw, as found in their processes, and how many of them are real-time. */
@@ -165,10 +170,11 @@ data class Status(
     val anyPending: Boolean get() = !paused && (Fix.entries.any { pending(it) } || keepPending)
 
     /**
-     * Android runs with its own switch for real-time threads on, which sets an
-     * app back as it leaves the front: it has to start again.
+     * A setting that is read only as Android or the display service starts:
+     * Android's own switch for real-time threads, which sets an app back as it
+     * leaves the front, or the display service's request. It has to start again.
      */
-    val needsRestart: Boolean get() = !paused && state(Fix.RT) == FixState.RESTART
+    val needsRestart: Boolean get() = !paused && Fix.entries.any { state(it) == FixState.RESTART }
 
     /** At work right now. */
     fun active(fix: Fix): Boolean = when (state(fix)) {
@@ -225,6 +231,7 @@ data class Status(
         )
         FixState.NA -> when (fix) {
             Fix.RT -> lineOf(R.string.not_supported)
+            Fix.HINT -> lineOf(if (hintWhy == "used") R.string.hint_na_used else R.string.hint_na_unused)
             Fix.GPU -> when (gpuWhy) {
                 "driver" -> lineOf(R.string.gpu_na_driver)
                 "setting" -> lineOf(R.string.gpu_na_setting)
@@ -271,12 +278,17 @@ data class Status(
         FixState.OFF -> lineOf(if (wanted(fix)) R.string.not_applied else R.string.off)
         FixState.RESTART -> lineOf(R.string.restart_needed)
         FixState.ERR -> lineOf(R.string.failed)
-        FixState.NA -> lineOf(if (fix == Fix.GPU && gpuWhy == "setting") R.string.not_needed else R.string.not_supported)
+        FixState.NA -> lineOf(
+            when {
+                fix == Fix.GPU && gpuWhy == "setting" -> R.string.not_needed
+                fix == Fix.HINT && hintWhy == "unused" -> R.string.not_needed
+                else -> R.string.not_supported
+            },
+        )
     }
 
     /** What the first screen says beside a group: a word, how much is kept, or how many switches are on. */
     fun short(group: Group): Line = when (group) {
-        Group.THREAD -> short(Fix.RT)
         Group.KEEP -> when {
             count(group) > 0 -> lineOf(R.string.plain, size(keptKb))
             keepPending -> lineOf(R.string.not_applied)
@@ -284,8 +296,9 @@ data class Status(
             keepWhy.isNotEmpty() -> lineOf(R.string.not_supported)
             else -> lineOf(R.string.off)
         }
-        Group.ALLOC -> when {
+        Group.THREAD, Group.ALLOC -> when {
             failed(group) -> lineOf(R.string.failed)
+            group.fixes.any { state(it) == FixState.RESTART } -> lineOf(R.string.restart_needed)
             count(group) > 0 -> countOf(R.plurals.switches_on, count(group))
             group.fixes.any { pending(it) } -> lineOf(R.string.not_applied)
             else -> short(group.fixes.first())
@@ -293,14 +306,14 @@ data class Status(
     }
 
     fun tone(group: Group): Tone = when (group) {
-        Group.THREAD -> tone(Fix.RT)
         Group.KEEP -> when {
             count(group) > 0 -> Tone.GOOD
             keepPending -> Tone.WAITING
             else -> Tone.IDLE
         }
-        Group.ALLOC -> when {
+        Group.THREAD, Group.ALLOC -> when {
             failed(group) -> Tone.BAD
+            group.fixes.any { state(it) == FixState.RESTART } -> Tone.WAITING
             count(group) > 0 -> Tone.GOOD
             group.fixes.any { pending(it) } -> Tone.WAITING
             else -> Tone.IDLE
@@ -332,6 +345,7 @@ fun parseStatus(text: String): Status? {
         gpuWhy = map["gpu_why"].orEmpty(),
         gpuSeries = map["gpu_series"].orEmpty(),
         kvmallocWhy = map["kvmalloc_why"].orEmpty(),
+        hintWhy = map["hint_why"].orEmpty(),
         keepWhy = map["keep_why"].orEmpty(),
         rtFound = map["rt_found"]?.toIntOrNull() ?: 0,
         rtNow = map["rt_now"]?.toIntOrNull() ?: 0,

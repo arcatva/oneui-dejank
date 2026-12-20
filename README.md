@@ -2,110 +2,57 @@
 
 **English** | [中文](README_CN.md)
 
-Three memory fixes for animation stutter on Samsung One UI (Snapdragon).
+Fixes for animation stutter on Samsung One UI (Snapdragon).
 A root module with an app; each fix has its own switch.
 
-| Fix | What changes | Measured¹ |
+| Switch | What it does | Measured¹ |
 |---|---|---|
-| No-wait GPU memory | The Adreno driver takes a smaller block instead of stalling for a large one | Waits for a large block: 1400–2700 → about 30 per 7 s |
-| More free memory | `vm.watermark_scale_factor` → 300 | Drawing threads waiting for memory: 30 ms/s → 0 |
-| Keep the UI in RAM | System UI and Home live in a memory group that is never reclaimed or swapped | Their read-back waits: 240 ms → 25 ms per 7 s |
+| **Render path** | | |
+| Real-time scheduling | The main and render threads of System UI and the home app, and system_server's three animation threads, run as `SCHED_FIFO` 1. Google's `sys.use_fifo_ui` is turned off: it demotes an app as soon as it leaves the front. | system_server's animation threads waiting for a CPU: 538–900 → 12–51 ms per trace |
+| Skip composition boost | Sets `vendor.display.enable_perf_hint_large_comp_cycle=0`. Offered only where the perf service's configuration ignores that request. | The display service waiting for the perf service: 178 ms, longest 73 ms → none per 9 s |
+| **Kept in RAM** | | |
+| System UI, home app, system_server | Each process in its own memory group with `memory.swap.max=0`: its heap is never swapped out, its file pages are reclaimed as usual. system_server is off by default. | |
+| **Memory allocation** | | |
+| GPU memory | The Adreno driver takes a smaller block instead of reclaiming memory for a large one. | Waits for a large block: 1400–2700 → about 30 per 7 s |
+| Kernel | A kernel request that can fall back to `vmalloc` no longer reclaims for contiguous memory first, as in Linux 6.16. Off by default. | |
 
-¹ One Galaxy Z Fold8 (SM-F971B, kernel 6.12 android16), Perfetto traces while switching between heavy apps.
-
-Cost: the reserve keeps about 3% of RAM free; keeping the UI in RAM takes 0.6 to 1 GB from other apps.
+¹ One Galaxy Z Fold8 (SM-F971B, kernel 6.12 android16), Perfetto traces.
 
 ## Requirements
 
 - Root with a module manager: KernelSU, Magisk or APatch.
-- The GPU fix needs a Snapdragon phone whose Adreno driver has the retry setting, on a GKI kernel (`android12-5.10` to `android16-6.12`). Only `android16-6.12` has run on a phone.
-- Tested on the phone above only. A fix that cannot work on a device shows as unavailable and does nothing.
+- A Snapdragon phone with One UI. Only the phone above has run it.
+- The GPU and kernel fixes are built for the GKI kernel series `android12-5.10` to `android16-6.12`; only `android16-6.12` has run on a phone.
+
+A fix that cannot work on a device says why and does nothing.
 
 ## Install
 
 1. Download the zip from [Releases](https://github.com/arcatva/oneui-dejank/releases) and flash it in your root manager. It installs the app.
-2. Open **Dejank**, grant root, tap **Apply**. No reboot needed.
+2. Open **Dejank**, grant root, tap **Apply**.
 
-After a reboot the module applies whatever is switched on.
+Some settings are read only as Android or the display service starts. The app then shows **Restart needed** and offers a soft restart. Where root starts after boot, Skip composition boost needs that once per boot.
 
 ## Undo
 
-Switch a fix off, or disable the module and reboot. Nothing is written to the system partitions.
+Switch a fix off, or disable the module and reboot. Nothing is written to `/system` or `/vendor`.
 
 If the phone goes down while the fixes are being applied, the next boot applies nothing until you tap **Resume**.
 
-## How we found them
+## How the fixes were found
 
-We recorded Perfetto traces (scheduler, memory reclaim, block I/O) while reproducing the stutter, and asked of every late frame: what was the thread drawing it waiting for?
+Perfetto traces (scheduler, memory reclaim, binder, block I/O) while reproducing the stutter. For every late frame: what was the thread drawing it waiting for?
 
-### 1. A large block of memory
+**A CPU.** Under load the thermal limits held the cores at about 1.6 GHz while 40 to 70 threads waited for one. Android's own switch makes only the app in front real-time; System UI drawing over another app, the home app animating while an app opens, and system_server's animation threads queued with everything else.
 
-```
-10.3 s, before any fix: waits inside memory allocation, by block size
-   4 KB     0
-  32 KB   103
-  64 KB   495
- 128 KB   532
- 256 KB   882   longest 48.8 ms, SurfaceFlinger RenderEngine
-   1 MB   261
-2104 of 2274 on SurfaceFlinger, System UI and the launcher
-```
+**The perf service.** On frames the GPU composes, Qualcomm's display service asks the perf service for higher clocks and waits for the reply before it composes. The thread that answers runs at normal priority, so under load the frame waited for it: 73 ms once. The phone's `perfboostsconfig.xml` has that request (`0x1097`) switched off for this chip, and through the 73 ms and 50 ms calls the CPU's minimum frequency stayed at 883 MHz. Turning the request off loses nothing.
 
-Never a single page: memory was not short, contiguous memory was. The sizes are the Adreno driver's pool sizes. Disassembling the phone's `msm_kgsl.ko` showed why it waits: a device-tree value, `qcom,mempool-retry-min-order`, makes it free memory on the spot and retry before it settles for a smaller block. Without that value the same driver fails fast and steps down.
-
-[`kgsl_nowait`](kmod/kgsl_nowait.c) writes 0 to that one number, the driver's own "don't wait", and writes the old value back when unloaded. No code is patched.
-
-```
-kgsl_nowait: kgsl_pool_retry_min_order was 2, is now 0
-```
-
-After: about 30 such waits per trace.
-
-### 2. Ordinary memory
-
-With those gone, opening several heavy apps showed the next one:
-
-```
-6.3 s: waits inside memory allocation
-   4 KB   6120   5.4 s in total, longest 130 ms
-```
-
-Now it is single pages. Apps use up the free reserve faster than the background reclaimer refills it, and then free memory themselves. With `vm.watermark_scale_factor` at 300 instead of 73 the reclaimer starts at about 3% of RAM free instead of under 1%:
-
-```
-7.3 s, similar use:
-   4 KB      9   23 ms in total, none on UI threads
-```
-
-### 3. The UI's own memory, read back
-
-What remained were thousands of short waits on storage. Each was matched to the device the thread had just asked:
-
-```
-7.3 s, threads that draw: waiting for memory to come back
-             from flash   from zram
-System UI      124 ms       37 ms
-Launcher        75 ms        6 ms
-```
-
-The kernel had dropped code and resources of System UI and the launcher like any other app's, and they were read again from flash while the panel opened. `memory.low` did not protect them on this kernel:
-
-```
-memory.events:  low 856     reclaimed 856 times while under its protection
-```
-
-`memory.min` did:
-
-```
-7.1 s:  System UI  16 ms + 2 ms     Launcher  7 ms + 0 ms
-```
-
-The module puts both in a cgroup directly under the root, where protection needs no budget from a parent, with `memory.min=max` and `memory.swap.max=0`. They restart once so that all their memory starts inside it.
+**A large block of memory.** Allocation waits came in the Adreno driver's pool sizes (32 KB to 1 MB), never single pages, nearly all of them on SurfaceFlinger, System UI and the home app. A device-tree value, `qcom,mempool-retry-min-order`, makes the driver reclaim memory and retry before it settles for a smaller block. [`kgsl_nowait`](kmod/kgsl_nowait.c) sets that one number to 0 and restores it when unloaded; no code is patched.
 
 ## Not fixed
 
-- A hot phone: Samsung's thermal limits cap the CPU, and frames then wait for a CPU instead.
-- Apps reloading their own memory when many are kept alive.
+- A hot phone: thermal limits cap the CPU, and frames get less of it.
+- Apps reclaiming memory themselves when many are kept alive.
 
 ## Build
 
@@ -116,7 +63,7 @@ bash tests/run.sh dash          # module scripts against a simulated phone
 ./gradlew :app:assembleRelease  # the app
 ```
 
-The kernel module is built once per GKI kernel series; see the `kmod` job.
+The kernel modules are built once per GKI kernel series; see the `kmod` job.
 
 ## License
 

@@ -9,8 +9,9 @@ import org.junit.Test
 class ModelTest {
     private fun status(vararg change: Pair<String, String>): Status {
         val map = linkedMapOf(
-            "api" to "8", "version" to "v0.2.0", "build" to "4", "paused" to "0",
+            "api" to "9", "version" to "v0.2.0", "build" to "4", "paused" to "0",
             "rt" to "1", "rt_state" to "on", "rt_why" to "", "rt_found" to "7", "rt_now" to "7", "rt_back" to "0",
+            "hint" to "1", "hint_state" to "on", "hint_why" to "",
             "gpu" to "1", "gpu_state" to "on", "gpu_why" to "", "gpu_was" to "2",
             "kvmalloc" to "0", "kvmalloc_state" to "off", "kvmalloc_why" to "", "kvmalloc_seen" to "", "kvmalloc_changed" to "",
             "keep_why" to "",
@@ -24,6 +25,7 @@ class ModelTest {
 
     private val fresh = arrayOf(
         "rt_state" to "off", "rt_found" to "0", "rt_now" to "0",
+        "hint_state" to "off",
         "gpu_state" to "off", "gpu_was" to "",
         "ui_state" to "off", "ui_kb" to "", "ui_heap_kb" to "",
         "home_state" to "off", "home_kb" to "", "home_heap_kb" to "",
@@ -46,9 +48,9 @@ class ModelTest {
     @Test
     fun `everything that is on by default is working`() {
         val s = status()
-        // the threads, one switch of the allocation group and two processes
-        assertEquals(4, s.working)
-        assertEquals(1, s.count(Group.THREAD))
+        // the threads, the display service's request, one switch of the allocation group and two processes
+        assertEquals(5, s.working)
+        assertEquals(2, s.count(Group.THREAD))
         assertEquals(1, s.count(Group.ALLOC))
         assertEquals(2, s.count(Group.KEEP))
         assertFalse(s.anyPending)
@@ -57,7 +59,7 @@ class ModelTest {
         Fix.entries.forEach { assertNull(s.note(it)) }
         assertEquals(countOf(R.plurals.switches_on, 1), s.short(Group.ALLOC))
         assertEquals(Tone.GOOD, s.tone(Group.ALLOC))
-        assertEquals(lineOf(R.string.on), s.short(Group.THREAD))
+        assertEquals(countOf(R.plurals.switches_on, 2), s.short(Group.THREAD))
         assertEquals(Tone.GOOD, s.tone(Group.THREAD))
         // the heaps of System UI and the home app: 780 MB and 546 MB
         assertEquals(1357824L, s.keptKb)
@@ -87,7 +89,7 @@ class ModelTest {
         assertTrue(s.needsRestart)
         // the threads are set all the same
         assertTrue(s.active(Fix.RT))
-        assertEquals(1, s.count(Group.THREAD))
+        assertEquals(2, s.count(Group.THREAD))
         assertEquals(countOf(R.plurals.rt_threads, 7), s.rtSummary())
         assertEquals(lineOf(R.string.restart_needed), s.note(Fix.RT))
         assertEquals(lineOf(R.string.restart_needed), s.short(Group.THREAD))
@@ -98,14 +100,40 @@ class ModelTest {
     }
 
     @Test
+    fun `the display service reads its setting as it starts`() {
+        val s = status("hint_state" to "restart")
+        assertTrue(s.needsRestart)
+        assertTrue(s.active(Fix.HINT))
+        assertEquals(lineOf(R.string.restart_needed), s.note(Fix.HINT))
+        assertEquals(lineOf(R.string.restart_needed), s.short(Group.THREAD))
+        assertEquals(Tone.WAITING, s.tone(Group.THREAD))
+        assertFalse(s.anyPending)
+    }
+
+    @Test
+    fun `the display service's request is left alone where it is not sent or is used`() {
+        val unused = status("hint_state" to "na", "hint_why" to "unused")
+        assertEquals(lineOf(R.string.hint_na_unused), unused.note(Fix.HINT))
+        assertEquals(Tone.IDLE, unused.tone(Fix.HINT))
+        assertFalse(unused.pending(Fix.HINT))
+        assertEquals(1, unused.count(Group.THREAD))
+        val used = status("hint_state" to "na", "hint_why" to "used")
+        assertEquals(lineOf(R.string.hint_na_used), used.note(Fix.HINT))
+        val nothing = status("rt" to "0", "rt_state" to "off", "hint_state" to "na", "hint_why" to "unused")
+        assertEquals(lineOf(R.string.off), nothing.short(Group.THREAD))
+    }
+
+    @Test
     fun `threads that could not be set, and a build without the program`() {
         val failed = status("rt_state" to "err")
         assertEquals(lineOf(R.string.failed), failed.note(Fix.RT))
         assertEquals(Tone.BAD, failed.tone(Group.THREAD))
-        assertEquals(0, failed.count(Group.THREAD))
-        val none = status("rt_state" to "na", "rt_why" to "build")
+        assertEquals(lineOf(R.string.failed), failed.short(Group.THREAD))
+        assertEquals(1, failed.count(Group.THREAD))
+        val none = status("rt_state" to "na", "rt_why" to "build", "hint_state" to "na", "hint_why" to "used")
         assertEquals(lineOf(R.string.not_supported), none.note(Fix.RT))
         assertEquals(lineOf(R.string.not_supported), none.short(Group.THREAD))
+        assertEquals(Tone.IDLE, none.tone(Group.THREAD))
         assertFalse(none.anyPending)
     }
 
@@ -123,7 +151,7 @@ class ModelTest {
         assertEquals(0, s.working)
         assertTrue(s.anyPending)
         assertTrue(s.applyRestarts)
-        listOf(Fix.RT, Fix.GPU).forEach {
+        listOf(Fix.RT, Fix.HINT, Fix.GPU).forEach {
             assertEquals(lineOf(R.string.not_applied), s.note(it))
             assertEquals(Tone.WAITING, s.tone(it))
         }
@@ -260,7 +288,7 @@ class ModelTest {
         assertEquals(Tone.IDLE, s.tone(Fix.GPU))
         assertFalse(s.anyPending)
         assertEquals(3, s.working)
-        val threads = status("rt" to "0", "rt_state" to "off", "rt_found" to "0", "rt_now" to "0")
+        val threads = status("rt" to "0", "rt_state" to "off", "rt_found" to "0", "rt_now" to "0", "hint" to "0", "hint_state" to "off")
         assertEquals(lineOf(R.string.off), threads.short(Group.THREAD))
         assertEquals(Tone.IDLE, threads.tone(Group.THREAD))
         assertFalse(threads.anyPending)

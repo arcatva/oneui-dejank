@@ -6,10 +6,10 @@
         <item quantity="other">%d 项已生效</item>
     </plurals>
 
-    <string name="group_thread">界面线程</string>
+    <string name="group_thread">渲染路径</string>
     <string name="group_keep">常驻内存</string>
     <string name="group_alloc">内存分配</string>
-    <string name="thread_promise">系统动画不排队等 CPU</string>
+    <string name="thread_promise">系统动画不排队等待</string>
     <string name="keep_promise">界面进程的内存不被换出</string>
     <string name="alloc_promise">分配内存时不等待回收</string>
     <plurals name="switches_on">
@@ -32,7 +32,11 @@
     <plurals name="rt_back">
         <item quantity="other">曾被改回普通线程 %d 次，均已重新设置。</item>
     </plurals>
-    <string name="thread_about">桌面、系统界面和 system_server 绘制动画的线程以实时优先级运行，不必与其他应用排队等待 CPU。</string>
+    <string name="thread_about">桌面、系统界面和 system_server 绘制动画的线程以实时优先级运行，不必与其他应用排队等待 CPU。显示服务合成画面时不再等待性能服务的回复。</string>
+    <string name="hint_title">跳过合成提频</string>
+    <string name="hint_role">显示服务不再等待性能服务</string>
+    <string name="hint_na_unused">显示服务未发送此请求</string>
+    <string name="hint_na_used">此芯片的性能配置使用此请求</string>
     <string name="soft_title">软重启后生效</string>
     <string name="soft_text">重启时所有应用会关闭。</string>
 

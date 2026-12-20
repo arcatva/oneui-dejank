@@ -42,8 +42,9 @@ class ScreenshotTest {
 
     private fun status(vararg change: Pair<String, String>): Status {
         val map = linkedMapOf(
-            "api" to "8", "version" to "v0.2.0", "build" to "4", "paused" to "0",
+            "api" to "9", "version" to "v0.2.0", "build" to "4", "paused" to "0",
             "rt" to "1", "rt_state" to "on", "rt_why" to "", "rt_found" to "7", "rt_now" to "7", "rt_back" to "0",
+            "hint" to "1", "hint_state" to "on", "hint_why" to "",
             "gpu" to "1", "gpu_state" to "on", "gpu_why" to "", "gpu_was" to "2",
             "kvmalloc" to "0", "kvmalloc_state" to "off", "kvmalloc_why" to "", "kvmalloc_seen" to "", "kvmalloc_changed" to "",
             "keep_why" to "",
@@ -57,6 +58,7 @@ class ScreenshotTest {
 
     private val fresh = arrayOf(
         "rt_state" to "off", "rt_found" to "0", "rt_now" to "0",
+        "hint_state" to "off",
         "gpu_state" to "off", "gpu_was" to "",
         "ui_state" to "off", "ui_kb" to "", "ui_heap_kb" to "",
         "home_state" to "off", "home_kb" to "", "home_heap_kb" to "",
@@ -69,8 +71,8 @@ class ScreenshotTest {
         "rt_back" to "2",
     )
 
-    /** Android runs with its own switch on, which sets the apps back: it has to start again. */
-    private val restart = arrayOf("rt_state" to "restart")
+    /** The display service runs with its request on: it has to start again. */
+    private val restart = arrayOf("hint_state" to "restart")
 
     private fun shoot(
         name: String,

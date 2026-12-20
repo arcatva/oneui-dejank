@@ -10,6 +10,9 @@
 #
 # rt       the threads that draw the system's animations run as real-time
 #          threads, so a frame does not wait for a CPU behind other apps
+# hint     Qualcomm's display service stops asking the perf service for
+#          clocks on each frame and waiting for the answer, where the perf
+#          service is set up to ignore that request anyway
 # gpu      loads kgsl_nowait.ko: the Adreno driver takes a smaller block of
 #          memory at once instead of waiting for a large one
 # kvmalloc loads kvmalloc_nowait.ko: a kernel request that can do without
@@ -72,6 +75,13 @@ RT_BIN=$MODDIR/bin/rt
 RT_KEYS="ui home server"
 FIFO_PROP=sys.use_fifo_ui
 FIFO_MARK=$RUN/fifo.live # system_server's pid and what it started with, while the property says otherwise
+HINT_PROP=vendor.display.enable_perf_hint_large_comp_cycle
+HINT_ID=1097 # the request's number in the perf service's configuration
+HINT_STOCK=$RUN/hint.stock # the phone's own value, once this script has changed it
+HINT_MARK=$RUN/hint.live   # the display service's pid and what it started with, while the property says otherwise
+HW=${HW:-/vendor/bin/hw}
+PERF_DIRS=${PERF_DIRS-"/vendor/etc/perf /odm/etc/perf"}
+STOCK_PROPS=${STOCK_PROPS-"/vendor/build.prop /vendor/default.prop /odm/etc/build.prop /vendor/odm/etc/build.prop"}
 SOFT_AFTER=${SOFT_AFTER:-1}
 SYSTEMUI=com.android.systemui
 HOME_FALLBACK=com.sec.android.app.launcher
@@ -92,6 +102,7 @@ log() {
 # Only these keys with 0 or 1 are read; nothing in the file is executed.
 load_conf() {
     RT=1
+    HINT=1
     GPU=1
     KV=0
     K_ui=1
@@ -105,6 +116,7 @@ load_conf() {
         case $v in 0 | 1) ;; *) continue ;; esac
         case $k in
         RT) RT=$v ;;
+        HINT) HINT=$v ;;
         GPU) GPU=$v ;;
         KVMALLOC) KV=$v ;;
         KEEP_UI) K_ui=$v && c_new=1 ;;
@@ -123,8 +135,8 @@ load_conf() {
 }
 
 save_conf() {
-    printf 'RT=%s\nGPU=%s\nKVMALLOC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
-        "$RT" "$GPU" "$KV" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+    printf 'RT=%s\nHINT=%s\nGPU=%s\nKVMALLOC=%s\nKEEP_UI=%s\nKEEP_HOME=%s\nKEEP_SERVER=%s\n' \
+        "$RT" "$HINT" "$GPU" "$KV" "$K_ui" "$K_home" "$K_server" >"$CONF.tmp" && mv "$CONF.tmp" "$CONF"
 }
 
 # wanted <key>: is this switch on in the settings?
@@ -1078,6 +1090,149 @@ fifo_set() {
     fi
 }
 
+# ---------------------------------------------------------------- hint
+#
+# Qualcomm's display service asks the perf service for higher clocks on every
+# frame it has the GPU compose, and waits for the answer before it goes on
+# composing. Where the perf service's own configuration has that request
+# switched off for the chip, the answer changes nothing, and the wait is all
+# there is to it: on the Fold8, 73 ms once, as the thread that answers queued
+# for a CPU. This switch turns the request off in the display service, and is
+# not offered where the perf service acts on it. The display service reads its
+# setting once, as it starts.
+
+# COMP: the display service's pid, or empty
+comp_pid() {
+    COMP=
+    for c_b in "$HW"/*display.composer-service*; do
+        [ -f "$c_b" ] || continue
+        COMP=$(pidof "${c_b##*/}" 2>/dev/null)
+        COMP=${COMP%% *}
+        [ -n "$COMP" ] && return 0
+    done
+    return 0
+}
+
+# HINT_USED: 1 when the perf service acts on the request on this chip, that
+# is, when a configuration of it for this chip, or for every chip, is not
+# switched off. Read once per boot.
+hint_used() {
+    first "$RUN/hint.used"
+    case $VAL in 0 | 1) HINT_USED=$VAL && return 0 ;; esac
+    HINT_USED=0
+    h_plat=$(getprop ro.board.platform 2>/dev/null)
+    for h_d in $PERF_DIRS; do
+        for h_f in "$h_d"/*.xml; do
+            [ -f "$h_f" ] || continue
+            # one <Config .../> a line, however the file is laid out
+            tr '\n\t' '  ' <"$h_f" 2>/dev/null | sed 's/<Config/\
+<Config/g' | grep "Id=\"0x0*$HINT_ID\"" >"$RUN/hint.cfg" 2>/dev/null
+            while read -r h_l; do
+                case $h_l in *'Enable="false"'* | *'Enable="False"'* | *'Enable="0"'*) continue ;; esac
+                case $h_l in
+                *'Target="'*)
+                    h_t=${h_l#*Target=\"}
+                    h_t=${h_t%%\"*}
+                    [ -z "$h_plat" ] && HINT_USED=1
+                    case ",$h_t," in *",$h_plat,"*) HINT_USED=1 ;; esac
+                    ;;
+                *) HINT_USED=1 ;;
+                esac
+            done <"$RUN/hint.cfg"
+        done
+    done
+    rm -f "$RUN/hint.cfg"
+    echo "$HINT_USED" >"$RUN/hint.used"
+}
+
+# H_STOCK: the phone's own value. The one this script replaced in this boot,
+# or else the one in the vendor's property files, or else the one now.
+hint_stock() {
+    first "$HINT_STOCK"
+    H_STOCK=$VAL
+    [ -n "$H_STOCK" ] && return 0
+    for h_f in $STOCK_PROPS; do
+        h_v=$(sed -n "s/^$HINT_PROP=//p" "$h_f" 2>/dev/null | tail -n 1)
+        [ -n "$h_v" ] && H_STOCK=$h_v
+    done
+    [ -n "$H_STOCK" ] || H_STOCK=$H_NOW
+    return 0
+}
+
+# HINT_STATE: on; off; restart while the display service runs with another
+# value than the property's; na (HINT_WHY): "unused" where the display service
+# does not send the request, "used" where the perf service acts on it.
+# H_NOW: the property; H_LIVE: what the display service started with.
+hint_state() {
+    HINT_WHY=
+    H_NOW=$(getprop "$HINT_PROP" 2>/dev/null)
+    hint_stock
+    H_LIVE=$H_NOW
+    if [ -f "$HINT_MARK" ]; then
+        h_pid=
+        h_was=
+        read -r h_pid h_was 2>/dev/null <"$HINT_MARK"
+        comp_pid
+        if [ -n "$COMP" ] && [ "$COMP" = "$h_pid" ]; then
+            H_LIVE=$h_was
+        else
+            # the display service has started again since, and read the property
+            rm -f "$HINT_MARK"
+        fi
+    fi
+    if [ "$H_STOCK" != 1 ]; then
+        HINT_STATE=na
+        HINT_WHY=unused
+        return 0
+    fi
+    hint_used
+    if [ "$HINT_USED" = 1 ]; then
+        HINT_STATE=na
+        HINT_WHY=used
+    elif [ "$H_NOW" != "$H_LIVE" ]; then
+        HINT_STATE=restart
+    elif [ "$H_NOW" = 0 ]; then
+        HINT_STATE=on
+    else
+        HINT_STATE=off
+    fi
+    return 0
+}
+
+# hint_set <value>: the property, and a note of what the display service runs
+# with while that is something else
+hint_set() {
+    [ "$H_NOW" = "$1" ] && return 0
+    [ -f "$HINT_STOCK" ] || echo "$H_STOCK" >"$HINT_STOCK"
+    h_live=$H_LIVE
+    setprop "$HINT_PROP" "$1" 2>/dev/null
+    comp_pid
+    if [ -n "$COMP" ] && [ "$h_live" != "$1" ]; then
+        echo "$COMP $h_live" >"$HINT_MARK"
+    else
+        rm -f "$HINT_MARK"
+    fi
+    hint_state
+    [ "$H_NOW" = "$1" ] || return 1
+    if [ "$HINT_STATE" = restart ]; then
+        log "hint: $1, in effect once the display service starts again"
+    else
+        log "hint: $1"
+    fi
+}
+
+hint_on() {
+    hint_state
+    [ "$HINT_STATE" = na ] && return 1
+    hint_set 0
+}
+
+hint_off() {
+    hint_state
+    [ "$HINT_STATE" = na ] && return 0
+    hint_set "$H_STOCK"
+}
+
 # ------------------------------------------------------------- watcher
 
 # Keeps every process that is switched on in its group, and the threads that
@@ -1190,6 +1345,7 @@ apply() {
     load_conf
     kv_guard
     retired_undo
+    if [ "$HINT" = 1 ]; then hint_on; fi
     if [ "$GPU" = 1 ]; then gpu_on; fi
     if [ "$KV" = 1 ]; then kv_on; fi
     if [ "$1" = boot ]; then
@@ -1221,13 +1377,14 @@ status() {
     gpu_state
     kv_state
     rt_state
+    hint_state
     official_known
     KEEP_WHY=
     keep_avail || KEEP_WHY=controller
     [ "$OFFICIAL" = 1 ] && KEEP_WHY=official
     paused=0
     [ -f "$PAUSE" ] && paused=1
-    echo "api=8"
+    echo "api=9"
     echo "version=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "build=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop" 2>/dev/null)"
     echo "paused=$paused"
@@ -1237,6 +1394,9 @@ status() {
     echo "rt_found=$RT_FOUND"
     echo "rt_now=$RT_NOW"
     echo "rt_back=$RT_BACKS"
+    echo "hint=$HINT"
+    echo "hint_state=$HINT_STATE"
+    echo "hint_why=$HINT_WHY"
     echo "gpu=$GPU"
     echo "gpu_state=$GPU_STATE"
     echo "gpu_why=$GPU_WHY"
@@ -1271,6 +1431,7 @@ set)
     case $3 in 0 | 1) ;; *) echo "error=value" && exit 1 ;; esac
     case $2 in
     rt) RT=$3 && fn=rt ;;
+    hint) HINT=$3 && fn=hint ;;
     gpu) GPU=$3 && fn=gpu ;;
     kvmalloc) KV=$3 && fn=kv ;;
     ui | home | server) eval "K_$2=\$3" && fn="keep" ;;
@@ -1291,15 +1452,34 @@ resume)
     apply
     echo "ok=1"
     ;;
+early)
+    # before Android starts: what its services read only once, as they start
+    load_conf
+    [ -f "$PAUSE" ] && exit 0
+    if [ "$HINT" = 1 ]; then hint_on; fi
+    exit 0
+    ;;
 soft)
-    log "Android is started again"
-    detach softnow
+    hint_state
+    comp_pid
+    if [ "$HINT_STATE" = restart ] && [ -n "$COMP" ]; then
+        log "the display service is started again, and Android with it"
+        detach softnow "$COMP"
+    else
+        log "Android is started again"
+        detach softnow
+    fi
     echo "ok=1"
     ;;
 softnow)
     # after the caller has its answer
     sleep "$SOFT_AFTER" 2>/dev/null
-    am restart >/dev/null 2>&1
+    if is_num "$2" && [ -d "$PROC/$2" ]; then
+        # the display service: Android's own services start again after it, in their order
+        $KILL -TERM "$2" 2>/dev/null
+    else
+        am restart >/dev/null 2>&1
+    fi
     ;;
 watch) watch "$2" ;;
 takeover) takeover ;;
@@ -1324,7 +1504,7 @@ guard)
 settled) rm -f "$GUARD" ;;
 log) tail -n "${2:-50}" "$LOG" 2>/dev/null ;;
 *)
-    echo "usage: dejank.sh status | set <rt|gpu|kvmalloc|ui|home|server> <0|1> | apply | resume | soft | log [lines]"
+    echo "usage: dejank.sh status | set <rt|hint|gpu|kvmalloc|ui|home|server> <0|1> | apply | resume | soft | log [lines]"
     exit 1
     ;;
 esac

@@ -8,10 +8,13 @@ T=$(mktemp -d /tmp/dejank.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
 export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
+export HW=$T/vendor/bin/hw PERF_DIRS=$T/vendor/etc/perf STOCK_PROPS=$T/vendor/build.prop
 export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 SOFT_AFTER=0 FREE= BACK= REVIVE=0 T
 KO=$T/mod/kmod/kgsl_nowait-android16-6.12.ko
 KVKO=$T/mod/kmod/kvmalloc_nowait-android16-6.12.ko
 HOOK="ffffffc008123450 T __traceiter_android_vh_adjust_kvmalloc_flags"
+COMPOSER=vendor.qti.hardware.display.composer-service
+HINT_PROP=vendor.display.enable_perf_hint_large_comp_cycle
 ADDR=ffffffc07e322f20
 
 # ---------------------------------------------------------- the phone
@@ -27,6 +30,14 @@ phone() {
     cp "$SRC"/*.sh "$SRC"/module.prop "$T/mod/"
     : >"$KO"
     : >"$KVKO"
+    # Qualcomm's display service, running since boot, and the perf service's
+    # configuration of its request: switched off for this chip
+    mkdir -p "$HW" "$PERF_DIRS" "$T/props"
+    : >"$HW/$COMPOSER"
+    : >"$HW/vendor.qti.hardware.display.allocator-service"
+    echo "$HINT_PROP=1" >"$STOCK_PROPS"
+    echo canoe >"$T/props/ro.board.platform"
+    perf_cfg false "canoe,alor"
     # the program that sets threads real-time: here it writes the policy into
     # their stat lines
     cat >"$T/mod/bin/rt" <<'RT'
@@ -153,10 +164,11 @@ for d in "$@"; do
     esac
 done
 EOF
-    # every property reads 1, but the one Android's own switch is kept in
+    # a property that was set reads what it was set to; any other reads 1, but
+    # Android's own switch, which is not there until it is set
     cat >"$T/bin/getprop" <<'EOF'
 #!/bin/sh
-case $1 in sys.use_fifo_ui) cat "$T/props/$1" 2>/dev/null ;; *) echo 1 ;; esac
+if [ -f "$T/props/$1" ]; then cat "$T/props/$1"; else case $1 in sys.use_fifo_ui) ;; *) echo 1 ;; esac; fi
 EOF
     cat >"$T/bin/setprop" <<'EOF'
 #!/bin/sh
@@ -200,6 +212,24 @@ EOF
         n=${f##*/}
         case $n in kill9 | gone | policy) ;; *) echo "$n() { \"$f\" \"\$@\"; }" ;; esac
     done >"$T/prelude.sh"
+    native "$COMPOSER" 30
+}
+
+# perf_cfg <Enable> [Target]: the perf service's configuration of the display
+# service's request, laid out over two lines as on the Fold8
+perf_cfg() {
+    {
+        echo '<BoostConfigs><PerfBoost>'
+        echo '        <Config'
+        if [ -n "$2" ]; then
+            echo "                Id=\"0x00001097\" Type=\"0\" Enable=\"$1\" Timeout=\"5000\" Target=\"$2\" Fps=\"120\""
+        else
+            echo "                Id=\"0x00001097\" Type=\"0\" Enable=\"$1\" Timeout=\"5000\" Fps=\"120\""
+        fi
+        echo '                Resources="0x40800000, 1500, 0x42804000, 5" />'
+        echo '        <Config Id="0x00001098" Enable="true" Resources="0x40800000, 500" />'
+        echo '</PerfBoost></BoostConfigs>'
+    } >"$PERF_DIRS/perfboostsconfig.xml"
 }
 
 # app <name> <pid> <started at, in hundredths of a second since boot>. One of
@@ -263,11 +293,13 @@ logged() { if grep -q -- "$2" "$DATA/log" 2>/dev/null; then ok; else bad "$1 -> 
 # ---------------------------------------------------------- a fresh phone
 phone
 S=$(ctl status)
-has "api" "$S" "api=8"
+has "api" "$S" "api=9"
 has "version" "$S" "version=$(sed -n 's/^version=//p' "$SRC/module.prop")"
 has "build" "$S" "build=$(sed -n 's/^versionCode=//p' "$SRC/module.prop")"
 has "everything is wanted by default" "$S" "gpu=1"
 has "real-time threads too" "$S" "rt=1"
+has "and the display service's request" "$S" "hint=1"
+has "which is not applied yet" "$S" "hint_state=off"
 has "the hook into kvmalloc is not" "$S" "kvmalloc=0"
 has "and is off" "$S" "kvmalloc_state=off"
 has "gpu not applied yet" "$S" "gpu_state=off"
@@ -709,6 +741,99 @@ ctl apply >/dev/null
 ctl watch
 not_called "switched off, nothing is set" "rt"
 
+# ---------------------------------------------------------- the display service's request
+# early in boot, before the display service has started: in effect at once
+phone
+rm -f "$T/pids/$COMPOSER"
+ctl early
+called "early: off in the display service" "setprop $HINT_PROP 0"
+native "$COMPOSER" 40
+S=$(ctl status)
+has "on" "$S" "hint_state=on"
+has "nothing to say" "$S" "hint_why="
+logged "logged" "hint: 0"
+expect "the phone's own value is noted" "$(cat "$RUN/hint.stock")" "1"
+
+# switched off while the display service runs: in effect once it starts again
+: >"$T/calls"
+expect "off" "$(ctl set hint 0)" "ok=1"
+called "back to the phone's own value" "setprop $HINT_PROP 1"
+has "the display service has to start again" "$(ctl status)" "hint_state=restart"
+logged "logged" "hint: 1, in effect once the display service starts again"
+expect "saved" "$(grep '^HINT=' "$DATA/conf")" "HINT=0"
+expect "soft" "$(ctl soft)" "ok=1"
+sleep 0.5
+called "the display service is stopped; Android's services start again after it" "kill 40"
+not_called "not Android alone" "am restart"
+logged "logged" "the display service is started again, and Android with it"
+has "then it is off" "$(ctl status)" "hint_state=off"
+
+# on, later in boot: the same
+expect "on" "$(ctl set hint 1)" "ok=1"
+has "restart" "$(ctl status)" "hint_state=restart"
+native "$COMPOSER" 50
+has "on once it has started again" "$(ctl status)" "hint_state=on"
+: >"$T/calls"
+expect "on again" "$(ctl set hint 1)" "ok=1"
+not_called "nothing to change" "setprop"
+
+# at boot and by apply, with the rest
+phone
+expect "apply at boot" "$(ctl apply boot)" "ok=1"
+called "apply sets it" "setprop $HINT_PROP 0"
+phone
+mkdir -p "$DATA" && printf 'HINT=0\n' >"$DATA/conf"
+ctl apply >/dev/null
+ctl early
+not_called "switched off, nothing is set" "setprop $HINT_PROP"
+
+# paused after a start that did not finish: nothing early either
+phone
+mkdir -p "$DATA" && : >"$DATA/paused"
+ctl early
+not_called "paused" "setprop"
+
+# set by hand before: the vendor's value is the phone's own
+phone
+echo 0 >"$T/props/$HINT_PROP"
+has "on, by hand" "$(ctl status)" "hint_state=on"
+ctl set hint 0 >/dev/null
+called "back to the vendor's value" "setprop $HINT_PROP 1"
+
+# the perf service acts on the request on this chip: left alone
+phone
+perf_cfg true "canoe,alor"
+S=$(ctl status)
+has "not available" "$S" "hint_state=na"
+has "says why" "$S" "hint_why=used"
+expect "cannot be switched on" "$(ctl set hint 1)" "error=failed"
+ctl early
+not_called "not early either" "setprop"
+phone
+perf_cfg true
+has "a configuration for every chip counts" "$(ctl status)" "hint_why=used"
+phone
+perf_cfg true "pineapple,sun"
+has "one for other chips does not" "$(ctl status)" "hint_state=off"
+phone
+perf_cfg false
+has "nor one switched off" "$(ctl status)" "hint_state=off"
+phone
+rm -f "$PERF_DIRS/perfboostsconfig.xml"
+has "nor none at all" "$(ctl status)" "hint_state=off"
+
+# the display service does not send it: nothing to do
+phone
+echo 0 >"$T/props/$HINT_PROP"
+echo "$HINT_PROP=0" >"$STOCK_PROPS"
+S=$(ctl status)
+has "not needed" "$S" "hint_state=na"
+has "says why" "$S" "hint_why=unused"
+phone
+: >"$T/props/$HINT_PROP"
+: >"$STOCK_PROPS"
+has "a display service without the setting" "$(ctl status)" "hint_why=unused"
+
 # ---------------------------------------------------------- kept in RAM
 phone
 echo "cpu io" >"$CG/cgroup.controllers"
@@ -1034,11 +1159,15 @@ mkdir -p "$DATA" && echo "com.example.home" >"$DATA/home"
 # service.sh calls "sh dejank.sh ..."; that sh gets the stand-ins as well
 export SHELL_CMD
 echo 'sh() { $SHELL_CMD -c '"'"'. "$T/prelude.sh"; . "$0"'"'"' "$@"; }' >"$T/prelude-sh.sh"
+rm -f "$T/pids/$COMPOSER"
+PATH="$T/bin:$PATH" $SHELL_CMD -c '. "$T/prelude.sh"; . "$T/prelude-sh.sh"; . "$0"' "$T/mod/post-fs-data.sh"
+native "$COMPOSER" 40
 PATH="$T/bin:$PATH" BOOT_SETTLE=0 SETTLED_AFTER=0 $SHELL_CMD -c '. "$T/prelude.sh"; . "$T/prelude-sh.sh"; . "$0"' "$T/mod/service.sh"
 sleep 1
 S=$(ctl status)
 has "service: gpu" "$S" "gpu_state=on"
 has "service: the threads" "$S" "rt_state=on"
+has "post-fs-data: the display service's request, before it started" "$S" "hint_state=on"
 has "service: System UI" "$S" "ui_state=on"
 has "service: the home app" "$S" "home_state=on"
 expect "service: System UI has no floor" "$(cat "$CG/dejank-ui/memory.min")" "0"
