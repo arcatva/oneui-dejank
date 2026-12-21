@@ -32,9 +32,9 @@
     <plurals name="rt_back">
         <item quantity="other">曾被改回普通线程 %d 次，均已重新设置。</item>
     </plurals>
-    <string name="thread_about">桌面、系统界面和 system_server 绘制动画的线程以实时优先级运行，不必与其他应用排队等待 CPU。显示服务合成画面时不再等待性能服务的回复。</string>
+    <string name="thread_about">桌面、系统界面和 system_server 绘制动画的线程以实时优先级运行，不必与其他应用排队等待 CPU。显示服务合成画面时不再等待提频回复。</string>
     <string name="hint_title">跳过合成提频</string>
-    <string name="hint_role">显示服务不再等待性能服务</string>
+    <string name="hint_role">合成画面时不再等待提频回复</string>
     <string name="hint_na_unused">显示服务未发送此请求</string>
     <string name="hint_na_used">此芯片的性能配置使用此请求</string>
     <string name="soft_title">软重启后生效</string>
