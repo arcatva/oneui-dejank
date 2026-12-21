@@ -85,7 +85,6 @@ HINT_SCRIPT=${HINT_SCRIPT:-/vendor/bin/init.qti.display_boot.sh} # where Qualcom
 HINT_SVC=qti_display_boot                                         # and the service that runs that
 HINT_WAIT=${HINT_WAIT:-1200}                                       # rounds to wait for it at boot
 HINT_POLL=${HINT_POLL:-0.05}                                       # s a round
-STOCK_FILES=${STOCK_FILES-"/vendor/build.prop /vendor/default.prop /odm/etc/build.prop /vendor/odm/etc/build.prop $HINT_SCRIPT"}
 SOFT_AFTER=${SOFT_AFTER:-1}
 SYSTEMUI=com.android.systemui
 HOME_FALLBACK=com.sec.android.app.launcher
@@ -1155,27 +1154,6 @@ hint_used() {
     echo "$HINT_USED" >"$RUN/hint.used"
 }
 
-# H_STOCK: the phone's own value. The one this script replaced in this boot;
-# none while the property is not set; or else the one the vendor's property
-# files or boot script set, where they set one value only; or else the one now.
-hint_stock() {
-    first "$HINT_STOCK"
-    H_STOCK=$VAL
-    [ -n "$H_STOCK" ] && return 0
-    # not set at all: the vendor did not set it either
-    [ -n "$H_NOW" ] || return 0
-    for h_f in $STOCK_FILES; do
-        h_v=$(sed -n -e "s/^$HINT_PROP=//p" \
-            -e "s/^[[:space:]]*setprop[[:space:]][[:space:]]*$HINT_PROP[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p" \
-            "$h_f" 2>/dev/null | sort -u)
-        case $h_v in *"
-"*) h_v= ;; esac
-        [ -n "$h_v" ] && H_STOCK=$h_v
-    done
-    [ -n "$H_STOCK" ] || H_STOCK=$H_NOW
-    return 0
-}
-
 # Done once Qualcomm's boot script, where there is one, has set the property.
 # It runs as Android starts, after the module's early script and a moment
 # before the display service, which reads the property once.
@@ -1192,7 +1170,10 @@ hint_vendor_done() {
 hint_state() {
     HINT_WHY=
     H_NOW=$(getprop "$HINT_PROP" 2>/dev/null)
-    hint_stock
+    # the phone's own value: the one this script replaced in this boot, which
+    # it notes before it changes anything, or else the one now
+    first "$HINT_STOCK"
+    H_STOCK=${VAL:-$H_NOW}
     H_LIVE=$H_NOW
     if [ -f "$HINT_MARK" ]; then
         h_pid=

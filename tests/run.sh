@@ -9,8 +9,6 @@ trap 'rm -rf "$T"' EXIT
 
 export DATA=$T/data RUN=$T/run PROC=$T/proc VM=$T/vm SYSMOD=$T/sysmod CG=$T/cg
 export HW=$T/vendor/bin/hw PERF_DIRS=$T/vendor/etc/perf HINT_SCRIPT=$T/vendor/bin/init.qti.display_boot.sh HINT_POLL=0.05 HINT_WAIT=40
-BUILDPROP=$T/vendor/build.prop
-export STOCK_FILES="$BUILDPROP $HINT_SCRIPT"
 export RMDIR="rm -rf" KILL=$T/bin/kill9 NAP=0 WATCH_FAST=0 WATCH_ROUNDS=2 WATCH_ONCE=1 BOOT_RECLAIM_AFTER=0 KV_HOLD=0 SOFT_AFTER=0 FREE= BACK= REVIVE=0 T
 KO=$T/mod/kmod/kgsl_nowait-android16-6.12.ko
 KVKO=$T/mod/kmod/kvmalloc_nowait-android16-6.12.ko
@@ -38,7 +36,6 @@ phone() {
     mkdir -p "$HW" "$PERF_DIRS" "$T/props"
     : >"$HW/$COMPOSER"
     : >"$HW/vendor.qti.hardware.display.allocator-service"
-    echo "ro.vendor.qti.soc_name=canoe" >"$BUILDPROP"
     {
         echo 'case "$target" in'
         echo '    "canoe")'
@@ -817,17 +814,17 @@ mkdir -p "$DATA" && : >"$DATA/paused"
 ctl early
 not_called "paused" "setprop"
 
-# set by hand before: the value the vendor's boot script sets is the phone's own
+# set to 0 by hand before the module saw it: the phone's own value is not
+# known, so it is the one now; set back to 1 by hand, the switch works again
 phone
 echo 0 >"$T/props/$HINT_PROP"
-has "on, by hand" "$(ctl status)" "hint_state=on"
+has "taken for not sent" "$(ctl status)" "hint_why=unused"
+echo 1 >"$T/props/$HINT_PROP"
+has "back by hand" "$(ctl status)" "hint_state=off"
+expect "on" "$(ctl set hint 1)" "ok=1"
+has "with the display service started again" "$(ctl status)" "hint_state=restart"
 ctl set hint 0 >/dev/null
-called "back to the vendor's value" "setprop $HINT_PROP 1"
-# a script that sets different values on different chips says nothing
-phone
-echo 0 >"$T/props/$HINT_PROP"
-sed -i "0,/ 1\$/s// 0/" "$HINT_SCRIPT"
-has "not known: what there is now" "$(ctl status)" "hint_why=unused"
+called "off: back to 1" "setprop $HINT_PROP 1"
 # the vendor never set it on this chip: nothing to do, and nothing to wait for for ever
 phone
 rm -f "$T/pids/$COMPOSER"
@@ -866,8 +863,6 @@ has "nor none at all" "$(ctl status)" "hint_state=off"
 # the display service does not send it: nothing to do
 phone
 echo 0 >"$T/props/$HINT_PROP"
-echo "$HINT_PROP=0" >"$BUILDPROP"
-: >"$HINT_SCRIPT"
 S=$(ctl status)
 has "not needed" "$S" "hint_state=na"
 has "says why" "$S" "hint_why=unused"
